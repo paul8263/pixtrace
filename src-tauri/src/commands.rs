@@ -34,6 +34,7 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     pub workspace: Mutex<Option<Workspace>>,
     pub indexer: Indexer,
+    pub exporter: crate::export::Exporter,
     pub watcher: WorkspaceWatcher,
     pub rescan_lock: Mutex<()>,
 }
@@ -45,6 +46,7 @@ impl AppState {
             settings: Mutex::new(settings),
             workspace: Mutex::new(None),
             indexer: Indexer::new(),
+            exporter: crate::export::Exporter::new(),
             watcher: WorkspaceWatcher::new(),
             rescan_lock: Mutex::new(()),
         }

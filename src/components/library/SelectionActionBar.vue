@@ -1,9 +1,16 @@
 <script setup lang="ts">
+import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
 import { useSelectionStore } from "@/stores/selection";
 
 const library = useLibraryStore();
 const selection = useSelectionStore();
+const exportStore = useExportStore();
+
+async function exportSelection() {
+  const ids = await library.resolveSelectedIds();
+  if (ids.length > 0) exportStore.openWithIds(ids);
+}
 </script>
 
 <template>
@@ -25,6 +32,9 @@ const selection = useSelectionStore();
       @click="library.openCompareSelection()"
     >
       对比
+    </button>
+    <button class="button ghost" type="button" @click="exportSelection">
+      导出选中…
     </button>
     <button
       class="button danger"

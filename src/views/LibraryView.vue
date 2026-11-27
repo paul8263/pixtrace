@@ -4,11 +4,13 @@ import CompareOverlay from "@/components/compare/CompareOverlay.vue";
 import DetailOverlay from "@/components/detail/DetailOverlay.vue";
 import PromptGroupView from "@/components/groups/PromptGroupView.vue";
 import DeleteImageDialog from "@/components/library/DeleteImageDialog.vue";
+import ExportDialog from "@/components/library/ExportDialog.vue";
 import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
 import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import { useCompareStore } from "@/stores/compare";
+import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
 import { useSelectionStore } from "@/stores/selection";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -17,6 +19,7 @@ const store = useWorkspaceStore();
 const library = useLibraryStore();
 const selection = useSelectionStore();
 const compare = useCompareStore();
+const exportStore = useExportStore();
 
 const total = computed(() => {
   if (library.isSearching || library.promptHash) return library.total;
@@ -39,6 +42,13 @@ function openContextImage() {
 function requestDeleteFromMenu() {
   const menu = library.contextMenu;
   if (menu) library.requestDelete(menu.image);
+}
+
+function exportFromMenu() {
+  const menu = library.contextMenu;
+  if (!menu) return;
+  library.closeContextMenu();
+  exportStore.openWithIds([menu.image.id]);
 }
 </script>
 
@@ -160,9 +170,11 @@ function requestDeleteFromMenu() {
       :x="library.contextMenu.x"
       :y="library.contextMenu.y"
       @open="openContextImage"
+      @export="exportFromMenu"
       @delete="requestDeleteFromMenu"
       @close="library.closeContextMenu()"
     />
+    <ExportDialog v-if="exportStore.isOpen" />
     <DeleteImageDialog
       v-if="library.deleteTarget"
       :label="library.deleteLabel"

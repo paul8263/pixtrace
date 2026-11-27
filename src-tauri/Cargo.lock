@@ -2720,6 +2720,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "crc32fast",
  "dirs 5.0.1",
  "filetime",
  "flate2",

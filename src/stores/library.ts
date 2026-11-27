@@ -726,6 +726,7 @@ export const useLibraryStore = defineStore("library", () => {
     closeContextMenu,
     requestDelete,
     requestDeleteSelection,
+    resolveSelectedIds,
     cancelDelete,
     clearDeleteNotice,
     confirmDelete,

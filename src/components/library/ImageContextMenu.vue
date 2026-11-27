@@ -10,6 +10,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: "open"): void;
+  (event: "export"): void;
   (event: "delete"): void;
   (event: "close"): void;
 }>();
@@ -18,7 +19,7 @@ const firstItem = ref<HTMLButtonElement | null>(null);
 
 const position = computed(() => ({
   left: `${Math.max(8, Math.min(props.x, window.innerWidth - 232))}px`,
-  top: `${Math.max(8, Math.min(props.y, window.innerHeight - 148))}px`,
+  top: `${Math.max(8, Math.min(props.y, window.innerHeight - 190))}px`,
 }));
 
 function onKeydown(event: KeyboardEvent) {
@@ -63,6 +64,14 @@ onBeforeUnmount(() => {
         @click="emit('open')"
       >
         打开图片
+      </button>
+      <button
+        class="context-menu-item"
+        type="button"
+        role="menuitem"
+        @click="emit('export')"
+      >
+        导出图片…
       </button>
       <button
         class="context-menu-item danger"

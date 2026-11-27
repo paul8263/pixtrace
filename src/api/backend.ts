@@ -153,6 +153,28 @@ export interface ImageAsset {
   text: string | null;
 }
 
+export interface ExportProgress {
+  running: boolean;
+  total: number;
+  done: number;
+  failed: number;
+  phase: string;
+  current: string | null;
+}
+
+export interface ExportFailure {
+  id: number;
+  relPath: string;
+  error: string;
+}
+
+export interface ExportResult {
+  exported: number;
+  failed: ExportFailure[];
+  canceled: boolean;
+  outputDir: string;
+}
+
 export interface IndexProgress {
   running: boolean;
   total: number;
@@ -216,6 +238,24 @@ export const getIndexProgress = () =>
   invoke<IndexProgress>("get_index_progress");
 
 export const cancelIndexing = () => invoke<void>("cancel_indexing");
+
+export const exportImages = (
+  ids: number[],
+  outputDir: string,
+  scalePercent: number,
+) =>
+  invoke<ExportResult>("export_images", { ids, outputDir, scalePercent });
+
+export const cancelExport = () => invoke<void>("cancel_export");
+
+export async function pickExportDirectory(): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "选择导出目录",
+  });
+  return typeof selected === "string" ? selected : null;
+}
 
 export async function pickDirectory(): Promise<string | null> {
   const selected = await open({
