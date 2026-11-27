@@ -19,6 +19,7 @@ pub struct ParsedImage {
     pub prompt_json: Option<Vec<u8>>,
     pub workflow_json: Option<Vec<u8>>,
     pub raw_text: Option<Vec<u8>>,
+    pub metadata_source: Option<String>,
     pub indexed_at: i64,
 }
 
@@ -48,7 +49,7 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
                positive_prompt = ?6, negative_prompt = ?7, prompt_hash = ?8,
                search_positive = ?9, search_negative = ?10, model_name = ?11,
                loras = ?12, sampler = ?13, steps = ?14, cfg = ?15, seed = ?16,
-               indexed_at = ?17
+               indexed_at = ?17, metadata_source = ?18
              WHERE id = ?1",
             params![
                 item.id,
@@ -68,6 +69,7 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
                 extracted.cfg,
                 extracted.seed,
                 item.indexed_at,
+                item.metadata_source,
             ],
         )?;
 

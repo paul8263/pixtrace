@@ -1,22 +1,28 @@
+use pixtrace_lib::metadata;
 use pixtrace_lib::metadata::{ImageMetadata, TextChunk};
 use pixtrace_lib::prompt::{self, ParseStatus};
 
 fn meta(prompt: Option<&str>, workflow: Option<&str>, parameters: Option<&str>) -> ImageMetadata {
+    meta_with(&[
+        ("prompt", prompt),
+        ("workflow", workflow),
+        ("parameters", parameters),
+    ])
+}
+
+fn meta_with(chunks: &[(&str, Option<&str>)]) -> ImageMetadata {
     let mut meta = ImageMetadata {
         width: Some(512),
         height: Some(512),
         ..ImageMetadata::default()
     };
-    for (keyword, value) in [
-        ("prompt", prompt),
-        ("workflow", workflow),
-        ("parameters", parameters),
-    ] {
+    for (keyword, value) in chunks {
         if let Some(value) = value {
             meta.texts.push(TextChunk {
-                keyword: keyword.to_string(),
+                keyword: (*keyword).to_string(),
                 value: value.as_bytes().to_vec(),
             });
+            meta.add_source("test");
         }
     }
     meta
@@ -173,6 +179,104 @@ fn falls_back_to_a1111_parameters() {
     assert_eq!(extracted.width, Some(512));
     assert_eq!(extracted.height, Some(768));
     assert_eq!(extracted.model.as_deref(), Some("anything-v5"));
+}
+
+#[test]
+fn extracts_invokeai_metadata() {
+    let json = r#"{
+      "generation_mode": "txt2img",
+      "positive_prompt": "a red fox in snow",
+      "negative_prompt": "blurry, lowres",
+      "width": 768,
+      "height": 512,
+      "seed": 42,
+      "steps": 25,
+      "cfg_scale": 6.5,
+      "scheduler": "euler",
+      "model": {"model_name": "sdxl.safetensors"},
+      "loras": [{"name": "detail.safetensors", "weight": 0.7}]
+    }"#;
+    let extracted = prompt::extract(&meta_with(&[("invokeai_metadata", Some(json))]));
+    assert_eq!(extracted.status, ParseStatus::Ok);
+    assert_eq!(extracted.positive.as_deref(), Some("a red fox in snow"));
+    assert_eq!(extracted.negative.as_deref(), Some("blurry, lowres"));
+    assert_eq!(extracted.model.as_deref(), Some("sdxl.safetensors"));
+    assert_eq!(extracted.steps, Some(25));
+    assert_eq!(extracted.cfg, Some(6.5));
+    assert_eq!(extracted.seed, Some(42));
+    assert_eq!(extracted.sampler.as_deref(), Some("euler"));
+    assert_eq!(extracted.width, Some(768));
+    assert_eq!(extracted.height, Some(512));
+    assert_eq!(extracted.loras.len(), 1);
+    assert_eq!(extracted.loras[0].name, "detail.safetensors");
+}
+
+#[test]
+fn extracts_novelai_comment_and_description() {
+    let comment = r#"{
+      "prompt": "1girl, cat ears",
+      "uc": "lowres, bad hands",
+      "steps": 28,
+      "scale": 11,
+      "seed": 7,
+      "sampler": "k_euler",
+      "width": 832,
+      "height": 1216
+    }"#;
+    let extracted = prompt::extract(&meta_with(&[
+        ("comment", Some(comment)),
+        ("description", Some("fallback description")),
+    ]));
+    assert_eq!(extracted.positive.as_deref(), Some("1girl, cat ears"));
+    assert_eq!(extracted.negative.as_deref(), Some("lowres, bad hands"));
+    assert_eq!(extracted.steps, Some(28));
+    assert_eq!(extracted.cfg, Some(11.0));
+    assert_eq!(extracted.seed, Some(7));
+    assert_eq!(extracted.sampler.as_deref(), Some("k_euler"));
+    assert_eq!(extracted.width, Some(832));
+    assert_eq!(extracted.height, Some(1216));
+}
+
+#[test]
+fn extracts_json_parameters() {
+    let json = r#"{
+      "prompt": "a cat on a windowsill",
+      "negative_prompt": "text, watermark",
+      "steps": 20,
+      "cfg": 7,
+      "seed": 1234,
+      "sampler": "euler",
+      "width": 512,
+      "height": 512
+    }"#;
+    let extracted = prompt::extract(&meta_with(&[("parameters", Some(json))]));
+    assert_eq!(extracted.positive.as_deref(), Some("a cat on a windowsill"));
+    assert_eq!(extracted.negative.as_deref(), Some("text, watermark"));
+    assert_eq!(extracted.steps, Some(20));
+    assert_eq!(extracted.cfg, Some(7.0));
+    assert_eq!(extracted.seed, Some(1234));
+}
+
+#[test]
+fn reads_sidecar_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("sample.jpg");
+    std::fs::write(&image, b"not an image").unwrap();
+
+    let same_stem = dir.path().join("sample.txt");
+    std::fs::write(&same_stem, b"masterpiece, 1girl").unwrap();
+    assert_eq!(
+        metadata::read_sidecar(&image).as_deref(),
+        Some(b"masterpiece, 1girl".as_slice())
+    );
+
+    std::fs::remove_file(&same_stem).unwrap();
+    let full_name = dir.path().join("sample.jpg.txt");
+    std::fs::write(&full_name, b"best quality").unwrap();
+    assert_eq!(
+        metadata::read_sidecar(&image).as_deref(),
+        Some(b"best quality".as_slice())
+    );
 }
 
 #[test]

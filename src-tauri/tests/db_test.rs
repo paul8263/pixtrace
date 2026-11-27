@@ -16,3 +16,28 @@ fn creates_schema_and_is_idempotent() {
     let conn = db::open(&path).unwrap();
     assert_eq!(db::schema_version(&conn).unwrap(), db::SCHEMA_VERSION);
 }
+
+#[test]
+fn migrates_v2_database_with_metadata_source_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+
+    let conn = db::open(&path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE image DROP COLUMN metadata_source;
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let conn = db::open(&path).unwrap();
+    assert_eq!(db::schema_version(&conn).unwrap(), 3);
+    let columns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('image') WHERE name = 'metadata_source'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 1);
+}

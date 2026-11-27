@@ -23,6 +23,23 @@ function statusLabel(status: string): string {
   }
 }
 
+function sourceLabel(source: string | null): string {
+  if (!source) return "无";
+  const labels: Record<string, string> = {
+    "png-text": "PNG 文本块",
+    "jpeg-exif": "JPEG EXIF",
+    "jpeg-xmp": "JPEG XMP",
+    "jpeg-comment": "JPEG 注释",
+    "webp-exif": "WebP EXIF",
+    "webp-xmp": "WebP XMP",
+    sidecar: ".txt 伴生文件",
+  };
+  return source
+    .split(",")
+    .map((item) => labels[item] ?? item)
+    .join(" + ");
+}
+
 const rows = computed(() => {
   const detail = props.detail;
   const items: { label: string; value: string; error?: boolean }[] = [
@@ -36,6 +53,7 @@ const rows = computed(() => {
       ),
     },
     { label: "格式", value: detail.format.toUpperCase() },
+    { label: "元数据来源", value: sourceLabel(detail.metadataSource) },
     {
       label: "尺寸",
       value:

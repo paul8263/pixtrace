@@ -77,14 +77,23 @@ const TEXT_FIELDS: &[&str] = &[
 
 const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 
-pub const PARSER_VERSION: &str = "2";
+pub const PARSER_VERSION: &str = "3";
 
 pub fn extract(meta: &ImageMetadata) -> Extracted {
     let prompt_raw = meta.text("prompt").and_then(bytes_to_string);
     let workflow_raw = meta.text("workflow").and_then(bytes_to_string);
     let parameters_raw = meta.text("parameters").and_then(bytes_to_string);
+    let invoke_raw = meta.text("invokeai_metadata").and_then(bytes_to_string);
+    let comment_raw = meta.text("comment").and_then(bytes_to_string);
+    let description_raw = meta.text("description").and_then(bytes_to_string);
 
-    if prompt_raw.is_none() && workflow_raw.is_none() && parameters_raw.is_none() {
+    if prompt_raw.is_none()
+        && workflow_raw.is_none()
+        && parameters_raw.is_none()
+        && invoke_raw.is_none()
+        && comment_raw.is_none()
+        && description_raw.is_none()
+    {
         return Extracted {
             width: meta.width,
             height: meta.height,
@@ -100,7 +109,7 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
         match parse_json(raw) {
             Ok(json) => {
                 let extracted = extract_api(&json);
-                if extracted.positive.is_some() || extracted.negative.is_some() {
+                if has_text(&extracted) {
                     result = extracted;
                 } else {
                     errors.push("API prompt 中未找到文本节点".to_string());
@@ -110,12 +119,12 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
         }
     }
 
-    if result.positive.is_none() && result.negative.is_none() {
+    if !has_text(&result) {
         if let Some(raw) = workflow_raw.as_deref() {
             match parse_json(raw) {
                 Ok(json) => {
                     let extracted = extract_workflow(&json);
-                    if extracted.positive.is_some() || extracted.negative.is_some() {
+                    if has_text(&extracted) {
                         result = extracted;
                     } else {
                         errors.push("workflow 中未找到文本节点".to_string());
@@ -126,13 +135,38 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
         }
     }
 
-    if result.positive.is_none() && result.negative.is_none() {
+    if !has_text(&result) {
         if let Some(raw) = parameters_raw.as_deref() {
-            result = extract_a1111(raw);
+            result = extract_json_metadata(raw).unwrap_or_else(|| {
+                if raw.trim_start().starts_with('{') {
+                    errors.push("parameters JSON 中未找到提示词".to_string());
+                }
+                extract_a1111(raw)
+            });
         }
     }
 
-    if result.positive.is_none() && result.negative.is_none() {
+    if !has_text(&result) {
+        if let Some(raw) = invoke_raw.as_deref() {
+            result = extract_invokeai(raw);
+            if !has_text(&result) {
+                errors.push("invokeai_metadata 中未找到提示词".to_string());
+            }
+        }
+    }
+
+    if !has_text(&result) {
+        if let Some(raw) = comment_raw.as_deref() {
+            result = extract_novelai(raw, description_raw.as_deref());
+            if !has_text(&result) {
+                errors.push("Comment 中未找到提示词".to_string());
+            }
+        } else if let Some(raw) = description_raw.as_deref() {
+            result = extract_description(raw);
+        }
+    }
+
+    if !has_text(&result) {
         result.status = if errors.is_empty() {
             ParseStatus::NoMeta
         } else {
@@ -152,6 +186,10 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
         result.height = meta.height;
     }
     result
+}
+
+fn has_text(result: &Extracted) -> bool {
+    result.positive.is_some() || result.negative.is_some()
 }
 
 fn parse_json(raw: &str) -> Result<Value, String> {
@@ -780,6 +818,188 @@ fn split_a1111_params(raw: &str) -> (&str, Option<&str>) {
     } else {
         (trimmed, None)
     }
+}
+
+fn extract_json_metadata(raw: &str) -> Option<Extracted> {
+    let value = parse_json(raw).ok()?;
+    let object = value.as_object()?;
+    if object.contains_key("nodes") || object.contains_key("links") {
+        let result = extract_workflow(&value);
+        if has_text(&result) {
+            return Some(result);
+        }
+    }
+    if object.values().any(|item| item.get("class_type").is_some()) {
+        let result = extract_api(&value);
+        if has_text(&result) {
+            return Some(result);
+        }
+    }
+    let result = extract_generic_json(object);
+    has_text(&result).then_some(result)
+}
+
+fn extract_invokeai(raw: &str) -> Extracted {
+    if let Ok(value) = parse_json(raw) {
+        if let Some(object) = value.as_object() {
+            let result = extract_generic_json(object);
+            if has_text(&result) {
+                return result;
+            }
+        }
+    }
+    extract_a1111(raw)
+}
+
+fn extract_novelai(raw: &str, description: Option<&str>) -> Extracted {
+    if let Ok(value) = parse_json(raw) {
+        if let Some(object) = value.as_object() {
+            let mut result = extract_generic_json(object);
+            if result.positive.is_none() {
+                result.positive = description
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(ToOwned::to_owned);
+            }
+            if has_text(&result) {
+                result.status = ParseStatus::Ok;
+                return result;
+            }
+        }
+    }
+    if let Some(description) = description {
+        let result = extract_description(description);
+        if has_text(&result) {
+            return result;
+        }
+    }
+    extract_a1111(raw)
+}
+
+fn extract_description(raw: &str) -> Extracted {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Extracted::default();
+    }
+    Extracted {
+        positive: Some(text.to_string()),
+        status: ParseStatus::Ok,
+        ..Extracted::default()
+    }
+}
+
+fn extract_generic_json(object: &Map<String, Value>) -> Extracted {
+    let mut result = Extracted {
+        positive: first_string(
+            object,
+            &[
+                "positive_prompt",
+                "positive",
+                "prompt",
+                "description",
+                "Description",
+            ],
+        ),
+        negative: first_string(
+            object,
+            &["negative_prompt", "negative", "negativePrompt", "uc"],
+        ),
+        steps: first_i64(object, &["steps"]),
+        cfg: first_f64(object, &["cfg_scale", "cfg", "scale", "guidance"]),
+        seed: first_i64(object, &["seed"]),
+        sampler: first_string(object, &["sampler", "sampler_name", "scheduler"]),
+        width: first_u32(object, &["width"]),
+        height: first_u32(object, &["height"]),
+        model: first_string(object, &["model_name", "model", "checkpoint", "ckpt_name"]).or_else(
+            || {
+                object
+                    .get("model")
+                    .and_then(Value::as_object)
+                    .and_then(|model| first_string(model, &["model_name", "name"]))
+            },
+        ),
+        ..Extracted::default()
+    };
+
+    if let Some(loras) = object.get("loras").and_then(Value::as_array) {
+        for lora in loras {
+            if let Some(name) = lora.as_str() {
+                push_lora(&mut result, name, 1.0);
+            } else if let Some(lora) = lora.as_object() {
+                if let Some(name) = first_string(lora, &["name", "lora_name"]) {
+                    let weight =
+                        first_f64(lora, &["weight", "strength", "strength_model"]).unwrap_or(1.0);
+                    push_lora(&mut result, &name, weight);
+                }
+            }
+        }
+    }
+
+    result.status = if has_text(&result) {
+        ParseStatus::Ok
+    } else {
+        ParseStatus::NoMeta
+    };
+    result
+}
+
+fn push_lora(result: &mut Extracted, name: &str, weight: f64) {
+    if !result.loras.iter().any(|lora| lora.name == name) {
+        result.loras.push(Lora {
+            name: name.to_string(),
+            weight,
+        });
+    }
+}
+
+fn first_string(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(value) = object.get(*key).and_then(Value::as_str) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn first_i64(object: &Map<String, Value>, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(value) = object.get(*key) {
+            if let Some(number) = value.as_i64() {
+                return Some(number);
+            }
+            if let Some(text) = value.as_str() {
+                if let Ok(number) = text.trim().parse() {
+                    return Some(number);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn first_f64(object: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(value) = object.get(*key) {
+            if let Some(number) = value.as_f64() {
+                return Some(number);
+            }
+            if let Some(text) = value.as_str() {
+                if let Ok(number) = text.trim().parse() {
+                    return Some(number);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn first_u32(object: &Map<String, Value>, keys: &[&str]) -> Option<u32> {
+    first_i64(object, keys)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
 }
 
 fn extract_a1111(raw: &str) -> Extracted {

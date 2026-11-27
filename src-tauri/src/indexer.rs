@@ -240,22 +240,36 @@ fn parse_one(root: &Path, row: &PendingRow) -> Result<writer::ParsedImage> {
         bail!("路径越界: {}", row.rel_path);
     }
 
-    let meta = metadata::parse(&canonical, &row.format)?;
+    let mut meta = metadata::parse(&canonical, &row.format)?;
     let mut extracted = prompt::extract(&meta);
+    if extracted.positive.is_none() && extracted.negative.is_none() {
+        if let Some(sidecar) = metadata::read_sidecar(&canonical) {
+            meta.sources.clear();
+            meta.prepend_text("sidecar", "parameters", sidecar);
+            extracted = prompt::extract(&meta);
+        }
+    }
     if meta.truncated && extracted.status == ParseStatus::Ok {
         extracted.status = ParseStatus::Partial;
         if extracted.error.is_none() {
-            extracted.error = Some("PNG 数据被截断".to_string());
+            extracted.error = Some("元数据读取被截断".to_string());
         }
     }
 
     let prompt_json = meta.text("prompt").map(writer::compress);
     let workflow_json = meta.text("workflow").map(writer::compress);
     let raw_text = if extracted.status == ParseStatus::Error {
-        meta.text("prompt")
-            .or_else(|| meta.text("workflow"))
-            .or_else(|| meta.text("parameters"))
-            .map(writer::compress)
+        [
+            "prompt",
+            "workflow",
+            "parameters",
+            "invokeai_metadata",
+            "comment",
+            "description",
+        ]
+        .iter()
+        .find_map(|key| meta.text(key))
+        .map(writer::compress)
     } else {
         None
     };
@@ -270,6 +284,7 @@ fn parse_one(root: &Path, row: &PendingRow) -> Result<writer::ParsedImage> {
         prompt_json,
         workflow_json,
         raw_text,
+        metadata_source: meta.source_label(),
         indexed_at: now_secs(),
     })
 }
@@ -286,6 +301,7 @@ fn error_item(row: &PendingRow, error: anyhow::Error) -> writer::ParsedImage {
         prompt_json: None,
         workflow_json: None,
         raw_text: None,
+        metadata_source: None,
         indexed_at: now_secs(),
     }
 }

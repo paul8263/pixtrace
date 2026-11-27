@@ -126,6 +126,7 @@ export interface ImageDetail {
   width: number | null;
   height: number | null;
   format: string;
+  metadataSource: string | null;
   parseStatus: string;
   parseError: string | null;
   positivePrompt: string | null;

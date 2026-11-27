@@ -88,6 +88,7 @@ pub struct ImageDetail {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub format: String,
+    pub metadata_source: Option<String>,
     pub parse_status: String,
     pub parse_error: Option<String>,
     pub positive_prompt: Option<String>,
@@ -460,19 +461,14 @@ pub async fn get_image_detail(app: AppHandle, id: i64) -> Result<ImageDetail, St
     .map_err(|error| error.to_string())?
 }
 
-fn tokenize_prompt_preview(
-    text: &str,
-) -> (Vec<prompt::tokenize::PromptToken>, bool) {
+fn tokenize_prompt_preview(text: &str) -> (Vec<prompt::tokenize::PromptToken>, bool) {
     let mut chars = text.chars();
     let preview: String = chars.by_ref().take(PROMPT_TOKEN_LIMIT_CHARS).collect();
     let truncated = chars.next().is_some();
     (prompt::tokenize::tokenize_spans(&preview), truncated)
 }
 
-fn get_image_detail_impl(
-    state: State<'_, AppState>,
-    id: i64,
-) -> Result<ImageDetail, String> {
+fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDetail, String> {
     let workspace = state
         .workspace
         .lock()
@@ -490,7 +486,8 @@ fn get_image_detail_impl(
                     i.cfg, i.seed, i.indexed_at,
                     a.prompt_json IS NOT NULL, a.workflow_json IS NOT NULL,
                     a.raw_text IS NOT NULL,
-                    (SELECT stars FROM image_rating WHERE rel_path = i.rel_path)
+                    (SELECT stars FROM image_rating WHERE rel_path = i.rel_path),
+                    i.metadata_source
              FROM image i
              LEFT JOIN image_asset a ON a.image_id = i.id
              WHERE i.id = ?1 AND i.deleted_at IS NULL",
@@ -504,6 +501,7 @@ fn get_image_detail_impl(
                     width: row.get(4)?,
                     height: row.get(5)?,
                     format: row.get(6)?,
+                    metadata_source: row.get(22)?,
                     parse_status: row.get(7)?,
                     parse_error: row.get(8)?,
                     positive_prompt: row.get(9)?,
@@ -541,11 +539,7 @@ fn get_image_detail_impl(
 }
 
 #[tauri::command]
-pub async fn get_image_asset(
-    app: AppHandle,
-    id: i64,
-    kind: String,
-) -> Result<ImageAsset, String> {
+pub async fn get_image_asset(app: AppHandle, id: i64, kind: String) -> Result<ImageAsset, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         get_image_asset_impl(state, id, &kind)

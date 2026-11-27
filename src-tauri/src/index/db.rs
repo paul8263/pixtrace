@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -71,6 +71,10 @@ CREATE INDEX IF NOT EXISTS idx_image_sampler
   ON image(sampler) WHERE deleted_at IS NULL;
 "#;
 
+const SCHEMA_V3: &str = r#"
+ALTER TABLE image ADD COLUMN metadata_source TEXT;
+"#;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("打开数据库失败: {}", path.display()))?;
@@ -105,6 +109,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         }
         if version < 2 {
             conn.execute_batch(SCHEMA_V2)?;
+        }
+        if version < 3 {
+            conn.execute_batch(SCHEMA_V3)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

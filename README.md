@@ -16,12 +16,13 @@
 
 ### 元数据与工作流
 
-- 解析 PNG `tEXt` / `zTXt` / `iTXt` 文本块与 `IHDR` 尺寸，带大小上限与截断保护。
-- 支持 ComfyUI API `prompt`、UI `workflow`、A1111 `parameters` 三类元数据回退解析。
+- 解析 PNG `tEXt` / `zTXt` / `iTXt`、JPEG EXIF / XMP、WebP EXIF / XMP，并读取 `IHDR` / JPEG SOF / WebP VP8X 等尺寸信息。
+- 支持 A1111 `parameters`、ComfyUI API `prompt` / UI `workflow`、InvokeAI `invokeai_metadata`、NovelAI `Comment` / `Description` 等常见元数据；无内嵌元数据时可回退到同名 `.txt` 伴生文件。
 - 提取正负提示词、模型、LoRA、采样器、步数、CFG、种子与分辨率；正负分支通过采样器反向遍历与正向闭包剔除。
 - 工作流以节点连线图展示：节点按类别着色，端口之间用彩色贝塞尔曲线连接；支持滚轮缩放、拖拽平移、适应窗口与 1:1。
 - 可切换 JSON 树查看层级结构，或原始文本查看未解析的 JSON。
 - `pixtrace://` 自定义协议按 `image_id` 安全读取工作目录内图片与缩略图，并提供协议自检图。
+- 详情页文件信息显示元数据来源（PNG 文本块、JPEG/WebP EXIF / XMP、`.txt` 伴生文件）。
 
 ### 检索与筛选
 

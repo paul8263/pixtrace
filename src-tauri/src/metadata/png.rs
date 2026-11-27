@@ -46,6 +46,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
                     }
                     if let Some(chunk) = parse_text_chunk(&chunk_type, &data) {
                         meta.texts.push(chunk);
+                        meta.add_source("png-text");
                     }
                 } else if skip(&mut reader, length).is_err() {
                     meta.truncated = true;
@@ -90,7 +91,7 @@ fn parse_text_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Option<TextChunk> {
         b"tEXt" => {
             let (keyword, value) = split_nul(data)?;
             Some(TextChunk {
-                keyword: decode_text(keyword),
+                keyword: decode_text(keyword).to_ascii_lowercase(),
                 value: value.to_vec(),
             })
         }
@@ -101,7 +102,7 @@ fn parse_text_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Option<TextChunk> {
             }
             let value = inflate(&rest[1..])?;
             Some(TextChunk {
-                keyword: decode_text(keyword),
+                keyword: decode_text(keyword).to_ascii_lowercase(),
                 value,
             })
         }
@@ -128,7 +129,7 @@ fn parse_itxt(data: &[u8]) -> Option<TextChunk> {
         text.to_vec()
     };
     Some(TextChunk {
-        keyword: decode_text(keyword),
+        keyword: decode_text(keyword).to_ascii_lowercase(),
         value,
     })
 }

@@ -32,6 +32,7 @@ fn make_image(
         prompt_json: None,
         workflow_json: workflow.then(|| b"{}".to_vec()),
         raw_text: None,
+        metadata_source: None,
         indexed_at: 1,
     };
     writer::write_batch(conn, &[parsed]).unwrap();

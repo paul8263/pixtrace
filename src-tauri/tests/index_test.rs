@@ -70,13 +70,15 @@ fn parses_and_writes_image_index_rows() {
         prompt_json: meta.text("prompt").map(writer::compress),
         workflow_json: None,
         raw_text: None,
+        metadata_source: meta.source_label(),
         indexed_at: 1,
     };
     writer::write_batch(&mut conn, &[parsed]).unwrap();
 
-    let (status, positive, model, steps, fts): (String, String, String, i64, i64) = conn
-        .query_row(
+    let (status, positive, model, steps, source, fts): (String, String, String, i64, String, i64) =
+        conn.query_row(
             "SELECT i.parse_status, i.positive_prompt, i.model_name, i.steps,
+                    i.metadata_source,
                     (SELECT COUNT(*) FROM image_fts WHERE image_fts MATCH 'masterpiece')
              FROM image i WHERE i.id = ?1",
             [id],
@@ -87,6 +89,7 @@ fn parses_and_writes_image_index_rows() {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
@@ -95,6 +98,7 @@ fn parses_and_writes_image_index_rows() {
     assert_eq!(positive, "masterpiece, 1girl");
     assert_eq!(model, "model.safetensors");
     assert_eq!(steps, 24);
+    assert_eq!(source, "png-text");
     assert_eq!(fts, 1);
 
     let asset: Vec<u8> = conn
