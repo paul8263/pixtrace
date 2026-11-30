@@ -1,6 +1,6 @@
 [package]
 name = "pixtrace"
-version = "0.1.0"
+version = "0.2.0"
 description = "PixTrace - ComfyUI image browser"
 authors = ["PixTrace"]
 edition = "2021"
