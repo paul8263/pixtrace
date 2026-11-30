@@ -122,6 +122,44 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             导出会重新编码图片并清除提示词、工作流及其他内嵌元数据；原始图片不会被修改。建议选择工作目录之外的目录。
           </p>
 
+          <div class="export-field">
+            <span class="export-label">元数据清单</span>
+            <label class="filter-check">
+              <input
+                v-model="store.includeMetadata"
+                type="checkbox"
+                :disabled="store.busy"
+              />
+              <span>同时导出提示词与生成参数清单</span>
+            </label>
+            <div
+              v-if="store.includeMetadata"
+              class="export-metadata-formats"
+            >
+              <label class="filter-check">
+                <input
+                  v-model="store.metadataFormat"
+                  type="radio"
+                  value="json"
+                  :disabled="store.busy"
+                />
+                <span>JSON</span>
+              </label>
+              <label class="filter-check">
+                <input
+                  v-model="store.metadataFormat"
+                  type="radio"
+                  value="csv"
+                  :disabled="store.busy"
+                />
+                <span>CSV</span>
+              </label>
+            </div>
+            <p class="muted export-hint">
+              清单写入独立文件，不会写回导出的图片。
+            </p>
+          </div>
+
           <div v-if="store.busy" class="export-progress">
             <div class="export-progress-head">
               <span>{{ store.progress?.phase ?? "导出中…" }}</span>
@@ -171,6 +209,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             </p>
             <p class="export-result-dir" :title="store.result.outputDir">
               {{ store.result.outputDir }}
+            </p>
+            <p
+              v-if="store.result.metadataFile"
+              class="export-result-dir"
+              :title="store.result.metadataFile"
+            >
+              元数据清单：{{ store.result.metadataFile }}
             </p>
           </div>
         </template>

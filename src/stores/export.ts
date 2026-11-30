@@ -33,6 +33,8 @@ export const useExportStore = defineStore("export", () => {
   const outputDir = ref(loadDirectory());
   const scaleMode = ref<"original" | "percent">("original");
   const scalePercent = ref(75);
+  const includeMetadata = ref(false);
+  const metadataFormat = ref<"json" | "csv">("json");
   const busy = ref(false);
   const canceling = ref(false);
   const error = ref<string | null>(null);
@@ -106,6 +108,8 @@ export const useExportStore = defineStore("export", () => {
         ids.value,
         outputDir.value,
         effectivePercent(),
+        includeMetadata.value,
+        metadataFormat.value,
       );
       saveDirectory(outputDir.value);
     } catch (cause) {
@@ -134,6 +138,8 @@ export const useExportStore = defineStore("export", () => {
     outputDir,
     scaleMode,
     scalePercent,
+    includeMetadata,
+    metadataFormat,
     busy,
     canceling,
     error,

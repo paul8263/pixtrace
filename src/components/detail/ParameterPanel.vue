@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import type { ImageDetail } from "@/api/backend";
+import { copyText } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
+import { formatA1111 } from "@/utils/a1111";
 import { queryTermState } from "@/utils/searchQuery";
 
 const props = defineProps<{
@@ -145,6 +147,19 @@ function state(term: string) {
   return queryTermState(library.query, term);
 }
 
+async function copyParameters() {
+  try {
+    await copyText(formatA1111(props.detail));
+    notice.value = "A1111 参数已复制";
+  } catch (cause) {
+    notice.value = `复制失败：${String(cause)}`;
+  }
+  window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    notice.value = null;
+  }, 1800);
+}
+
 onBeforeUnmount(() => {
   window.clearTimeout(noticeTimer);
 });
@@ -152,6 +167,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="parameter-panel">
+    <div class="parameter-toolbar">
+      <button class="link-button" type="button" @click="copyParameters">
+        复制 A1111 参数
+      </button>
+    </div>
     <dl v-if="rows.length" class="parameter-table">
       <div v-for="row in rows" :key="row.label" class="parameter-row">
         <dt>{{ row.label }}</dt>

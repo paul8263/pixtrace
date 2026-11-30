@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import type { PromptToken } from "@/api/backend";
+import { copyText } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import PromptText from "./PromptText.vue";
 
@@ -45,7 +46,7 @@ async function copy(kind: "positive" | "negative") {
   const text = kind === "positive" ? props.positive : props.negative;
   if (!text) return;
   try {
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     copied.value = kind;
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {

@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { getImageDetail, imageUrl, type ImageDetail } from "@/api/backend";
+import {
+  copyImage,
+  copyText as copyTextToClipboard,
+  getImageAsset,
+  getImageDetail,
+  imageUrl,
+  revealImage,
+  type ImageDetail,
+} from "@/api/backend";
 import RatingStars from "@/components/common/RatingStars.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { formatA1111 } from "@/utils/a1111";
 import Filmstrip from "./Filmstrip.vue";
 import MetadataPanel from "./MetadataPanel.vue";
 import ZoomPanViewer from "./ZoomPanViewer.vue";
@@ -31,6 +40,9 @@ let panelStartWidth = 0;
 let filmstripStartY = 0;
 let filmstripStartHeight = 0;
 let detailRequest = 0;
+const copyMenu = ref<HTMLDetailsElement | null>(null);
+const copyNotice = ref<string | null>(null);
+let copyNoticeTimer: number | undefined;
 
 function clampPanelWidth(value: number) {
   const max = Math.min(PANEL_MAX, window.innerWidth * 0.6);
@@ -217,6 +229,90 @@ function setStars(value: number | null) {
   }
 }
 
+function closeCopyMenu() {
+  copyMenu.value?.removeAttribute("open");
+}
+
+function showCopyNotice(message: string) {
+  copyNotice.value = message;
+  window.clearTimeout(copyNoticeTimer);
+  copyNoticeTimer = window.setTimeout(() => {
+    copyNotice.value = null;
+  }, 2200);
+}
+
+async function copyText(text: string, label: string) {
+  try {
+    await copyTextToClipboard(text);
+    showCopyNotice(`${label}已复制`);
+  } catch (cause) {
+    showCopyNotice(`复制失败：${String(cause)}`);
+  }
+  closeCopyMenu();
+}
+
+function copyA1111() {
+  if (!detail.value) return;
+  void copyText(formatA1111(detail.value), "A1111 参数");
+}
+
+function copySeed() {
+  if (detail.value?.seed === null || detail.value?.seed === undefined) {
+    showCopyNotice("没有可复制的种子");
+    closeCopyMenu();
+    return;
+  }
+  void copyText(String(detail.value.seed), "种子");
+}
+
+function copyLoras() {
+  const loras = detail.value?.loras;
+  if (!loras) {
+    showCopyNotice("没有可复制的 LoRA 信息");
+    closeCopyMenu();
+    return;
+  }
+  void copyText(loras, "LoRA 列表");
+}
+
+async function copyAsset(kind: "workflow" | "prompt") {
+  if (!detail.value) return;
+  try {
+    const asset = await getImageAsset(detail.value.id, kind);
+    if (!asset.text) {
+      showCopyNotice(kind === "workflow" ? "没有工作流 JSON" : "没有 API prompt");
+      closeCopyMenu();
+      return;
+    }
+    await copyText(asset.text, kind === "workflow" ? "工作流 JSON" : "API prompt");
+  } catch (cause) {
+    showCopyNotice(`读取失败：${String(cause)}`);
+    closeCopyMenu();
+  }
+}
+
+async function copyCurrentImage() {
+  if (!detail.value) return;
+  closeCopyMenu();
+  showCopyNotice("正在复制图片…");
+  try {
+    await copyImage(detail.value.id);
+    showCopyNotice("图片已复制到剪贴板");
+  } catch (cause) {
+    showCopyNotice(`复制图片失败：${String(cause)}`);
+  }
+}
+
+async function revealCurrentImage() {
+  if (!detail.value) return;
+  closeCopyMenu();
+  try {
+    await revealImage(detail.value.id);
+  } catch (cause) {
+    showCopyNotice(`定位失败：${String(cause)}`);
+  }
+}
+
 function isTyping(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null;
   return (
@@ -277,6 +373,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("resize", onWindowResize);
+  window.clearTimeout(copyNoticeTimer);
   document.body.classList.remove("detail-panel-resizing");
   document.body.classList.remove("filmstrip-resizing");
 });
@@ -315,6 +412,67 @@ onBeforeUnmount(() => {
           >
             下一张
           </button>
+          <details ref="copyMenu" class="detail-copy">
+            <summary class="button ghost">复制…</summary>
+            <div class="detail-copy-menu">
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="!detail"
+                @click="copyA1111"
+              >
+                复制 A1111 参数
+              </button>
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="detail?.seed === null"
+                @click="copySeed"
+              >
+                复制种子
+              </button>
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="!detail?.loras"
+                @click="copyLoras"
+              >
+                复制 LoRA 列表
+              </button>
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="!detail?.hasWorkflowJson"
+                @click="copyAsset('workflow')"
+              >
+                复制工作流 JSON
+              </button>
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="!detail?.hasPromptJson"
+                @click="copyAsset('prompt')"
+              >
+                复制 API prompt
+              </button>
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="!detail"
+                @click="copyCurrentImage"
+              >
+                复制图片
+              </button>
+              <button
+                class="context-menu-item"
+                type="button"
+                :disabled="!detail"
+                @click="revealCurrentImage"
+              >
+                在资源管理器中显示
+              </button>
+            </div>
+          </details>
           <RatingStars
             :model-value="stars"
             class="detail-stars"
@@ -322,6 +480,8 @@ onBeforeUnmount(() => {
           />
         </div>
       </header>
+
+      <div v-if="copyNotice" class="detail-toast">{{ copyNotice }}</div>
 
       <div
         class="detail-body"

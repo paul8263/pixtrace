@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod export;
+pub mod image_actions;
 pub mod index;
 pub mod indexer;
 pub mod metadata;
@@ -56,7 +57,12 @@ pub fn run() {
             commands::get_index_progress,
             commands::cancel_indexing,
             export::export_images,
+            export::export_metadata,
             export::cancel_export,
+            image_actions::copy_text,
+            image_actions::copy_image,
+            image_actions::reveal_image,
+            image_actions::export_contact_sheet,
         ])
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();

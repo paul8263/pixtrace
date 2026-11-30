@@ -89,6 +89,7 @@ export const useLibraryStore = defineStore("library", () => {
   const cfgMin = ref<number | null>(null);
   const cfgMax = ref<number | null>(null);
   const searchWarnings = ref<string[]>([]);
+  const actionNotice = ref<string | null>(null);
   const viewMode = ref<LibraryViewMode>("grid");
   const filterOptions = ref<FilterOptions>(emptyFilterOptions());
 
@@ -431,6 +432,14 @@ export const useLibraryStore = defineStore("library", () => {
     searchWarnings.value = [];
   }
 
+  function setActionNotice(message: string) {
+    actionNotice.value = message;
+  }
+
+  function clearActionNotice() {
+    actionNotice.value = null;
+  }
+
   function setSort(value: SortKey) {
     if (sort.value === value) return;
     sort.value = value;
@@ -593,6 +602,10 @@ export const useLibraryStore = defineStore("library", () => {
     }
     const all = await listImageIds(currentParams());
     return all.filter((id) => !selection.excludedIds.has(id));
+  }
+
+  async function currentResultIds(): Promise<number[]> {
+    return listImageIds(currentParams());
   }
 
   async function resolveSelectedImages(): Promise<ImageSummary[]> {
@@ -848,6 +861,7 @@ export const useLibraryStore = defineStore("library", () => {
     cfgMin,
     cfgMax,
     searchWarnings,
+    actionNotice,
     viewMode,
     filterOptions,
     hasFilters,
@@ -879,6 +893,8 @@ export const useLibraryStore = defineStore("library", () => {
     setCfgMin,
     setCfgMax,
     clearSearchWarnings,
+    setActionNotice,
+    clearActionNotice,
     setSort,
     setRatingMode,
     showUnrated,
@@ -895,6 +911,7 @@ export const useLibraryStore = defineStore("library", () => {
     requestDelete,
     requestDeleteSelection,
     resolveSelectedIds,
+    currentResultIds,
     cancelDelete,
     clearDeleteNotice,
     confirmDelete,

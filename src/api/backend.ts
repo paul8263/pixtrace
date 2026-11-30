@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 export interface AppInfo {
   version: string;
@@ -190,6 +190,7 @@ export interface ExportResult {
   failed: ExportFailure[];
   canceled: boolean;
   outputDir: string;
+  metadataFile: string | null;
 }
 
 export interface IndexProgress {
@@ -260,8 +261,41 @@ export const exportImages = (
   ids: number[],
   outputDir: string,
   scalePercent: number,
+  includeMetadata: boolean,
+  metadataFormat: string,
 ) =>
-  invoke<ExportResult>("export_images", { ids, outputDir, scalePercent });
+  invoke<ExportResult>("export_images", {
+    ids,
+    outputDir,
+    scalePercent,
+    includeMetadata,
+    metadataFormat,
+  });
+
+export const exportMetadata = (
+  ids: number[],
+  outputPath: string,
+  format: "json" | "csv",
+) => invoke<string>("export_metadata", { ids, outputPath, format });
+
+export const copyText = (text: string) => invoke<void>("copy_text", { text });
+
+export const copyImage = (id: number) => invoke<void>("copy_image", { id });
+
+export const revealImage = (id: number) => invoke<void>("reveal_image", { id });
+
+export const exportContactSheet = (
+  ids: number[],
+  outputPath: string,
+  columns: number,
+  cellSize: number,
+) =>
+  invoke<string>("export_contact_sheet", {
+    ids,
+    outputPath,
+    columns,
+    cellSize,
+  });
 
 export const cancelExport = () => invoke<void>("cancel_export");
 
@@ -271,6 +305,14 @@ export async function pickExportDirectory(): Promise<string | null> {
     multiple: false,
     title: "选择导出目录",
   });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSaveFile(
+  defaultPath: string,
+  filters: { name: string; extensions: string[] }[],
+): Promise<string | null> {
+  const selected = await save({ defaultPath, filters });
   return typeof selected === "string" ? selected : null;
 }
 

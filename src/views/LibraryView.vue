@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { exportMetadata, pickSaveFile } from "@/api/backend";
 import CompareOverlay from "@/components/compare/CompareOverlay.vue";
 import DetailOverlay from "@/components/detail/DetailOverlay.vue";
 import PromptGroupView from "@/components/groups/PromptGroupView.vue";
@@ -20,6 +21,8 @@ const library = useLibraryStore();
 const selection = useSelectionStore();
 const compare = useCompareStore();
 const exportStore = useExportStore();
+const listExporting = ref(false);
+const listExportNotice = ref<string | null>(null);
 
 const total = computed(() => {
   if (library.isSearching || library.promptHash) return library.total;
@@ -49,6 +52,34 @@ function exportFromMenu() {
   if (!menu) return;
   library.closeContextMenu();
   exportStore.openWithIds([menu.image.id]);
+}
+
+async function exportResultList() {
+  if (listExporting.value) return;
+  const ids = await library.currentResultIds();
+  if (ids.length === 0) {
+    listExportNotice.value = "当前结果为空，没有可导出的元数据。";
+    return;
+  }
+  const path = await pickSaveFile(
+    `pixtrace-results-${new Date().toISOString().slice(0, 10)}.json`,
+    [
+      { name: "JSON", extensions: ["json"] },
+      { name: "CSV", extensions: ["csv"] },
+    ],
+  );
+  if (!path) return;
+  const format = path.toLowerCase().endsWith(".csv") ? "csv" : "json";
+  listExporting.value = true;
+  listExportNotice.value = null;
+  try {
+    const file = await exportMetadata(ids, path, format);
+    listExportNotice.value = `已导出 ${ids.length.toLocaleString()} 条元数据：${file}`;
+  } catch (cause) {
+    listExportNotice.value = `导出清单失败：${String(cause)}`;
+  } finally {
+    listExporting.value = false;
+  }
 }
 </script>
 
@@ -111,6 +142,14 @@ function exportFromMenu() {
             <button
               class="link-button"
               type="button"
+              :disabled="library.total === 0 || listExporting"
+              @click="exportResultList"
+            >
+              {{ listExporting ? "导出清单中…" : "导出清单…" }}
+            </button>
+            <button
+              class="link-button"
+              type="button"
               :disabled="library.total === 0 || selection.allSelected"
               @click="selection.selectAll()"
             >
@@ -163,6 +202,28 @@ function exportFromMenu() {
             class="link-button"
             type="button"
             @click="library.clearSearchWarnings()"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div v-if="listExportNotice" class="library-notice">
+          <span>{{ listExportNotice }}</span>
+          <button
+            class="link-button"
+            type="button"
+            @click="listExportNotice = null"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div v-if="library.actionNotice" class="library-notice">
+          <span>{{ library.actionNotice }}</span>
+          <button
+            class="link-button"
+            type="button"
+            @click="library.clearActionNotice()"
           >
             关闭
           </button>

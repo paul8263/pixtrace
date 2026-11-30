@@ -52,6 +52,78 @@ pub struct ExportResult {
     pub failed: Vec<ExportFailure>,
     pub canceled: bool,
     pub output_dir: String,
+    pub metadata_file: Option<String>,
+}
+
+struct ExportSettings<'a> {
+    scale_percent: u32,
+    include_metadata: bool,
+    metadata_format: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataRecord {
+    id: i64,
+    rel_path: String,
+    positive_prompt: Option<String>,
+    negative_prompt: Option<String>,
+    model: Option<String>,
+    loras: Option<String>,
+    sampler: Option<String>,
+    steps: Option<i64>,
+    cfg: Option<f64>,
+    seed: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    format: String,
+    parse_status: String,
+    metadata_source: Option<String>,
+}
+
+impl MetadataRecord {
+    fn from_row(row: &ExportRow) -> Self {
+        Self {
+            id: row.id,
+            rel_path: row.rel_path.clone(),
+            positive_prompt: row.positive_prompt.clone(),
+            negative_prompt: row.negative_prompt.clone(),
+            model: row.model_name.clone(),
+            loras: row.loras.clone(),
+            sampler: row.sampler.clone(),
+            steps: row.steps,
+            cfg: row.cfg,
+            seed: row.seed,
+            width: row.width,
+            height: row.height,
+            format: row.format.clone(),
+            parse_status: row.parse_status.clone(),
+            metadata_source: row.metadata_source.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportManifestEntry {
+    id: i64,
+    rel_path: String,
+    output_path: Option<String>,
+    exported: bool,
+    error: Option<String>,
+    positive_prompt: Option<String>,
+    negative_prompt: Option<String>,
+    model: Option<String>,
+    loras: Option<String>,
+    sampler: Option<String>,
+    steps: Option<i64>,
+    cfg: Option<f64>,
+    seed: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    format: String,
+    parse_status: String,
+    metadata_source: Option<String>,
 }
 
 pub struct Exporter {
@@ -104,9 +176,18 @@ pub async fn export_images(
     ids: Vec<i64>,
     output_dir: String,
     scale_percent: u32,
+    include_metadata: bool,
+    metadata_format: String,
 ) -> Result<ExportResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        export_images_impl(&app, ids, PathBuf::from(output_dir), scale_percent)
+        export_images_impl(
+            &app,
+            ids,
+            PathBuf::from(output_dir),
+            scale_percent,
+            include_metadata,
+            metadata_format,
+        )
     })
     .await
     .map_err(|error| error.to_string())?
@@ -117,11 +198,27 @@ pub fn cancel_export(state: State<'_, AppState>) {
     state.exporter.stop();
 }
 
+#[tauri::command]
+pub async fn export_metadata(
+    app: AppHandle,
+    ids: Vec<i64>,
+    output_path: String,
+    format: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_metadata_impl(&app, ids, PathBuf::from(output_path), &format)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn export_images_impl(
     app: &AppHandle,
     ids: Vec<i64>,
     output_dir: PathBuf,
     scale_percent: u32,
+    include_metadata: bool,
+    metadata_format: String,
 ) -> Result<ExportResult, String> {
     if ids.is_empty() {
         return Err("没有需要导出的图片".to_string());
@@ -130,6 +227,10 @@ fn export_images_impl(
         return Err(format!(
             "缩放比例需在 {MIN_SCALE_PERCENT}% 到 {MAX_SCALE_PERCENT}% 之间"
         ));
+    }
+    let metadata_format = metadata_format.to_ascii_lowercase();
+    if include_metadata && !matches!(metadata_format.as_str(), "json" | "csv") {
+        return Err("元数据清单格式仅支持 JSON 或 CSV".to_string());
     }
     let state = app.state::<AppState>();
     let Some(cancel) = state.exporter.begin() else {
@@ -145,7 +246,18 @@ fn export_images_impl(
         };
     });
 
-    let result = run_export(app, &state, &cancel, &ids, &output_dir, scale_percent);
+    let result = run_export(
+        app,
+        &state,
+        &cancel,
+        &ids,
+        &output_dir,
+        ExportSettings {
+            scale_percent,
+            include_metadata,
+            metadata_format: &metadata_format,
+        },
+    );
     state.exporter.finish();
 
     match &result {
@@ -180,7 +292,7 @@ fn run_export(
     cancel: &AtomicBool,
     ids: &[i64],
     output_dir: &Path,
-    scale_percent: u32,
+    settings: ExportSettings<'_>,
 ) -> Result<ExportResult, String> {
     fs::create_dir_all(output_dir)
         .with_context(|| format!("创建导出目录失败: {}", output_dir.display()))
@@ -196,6 +308,7 @@ fn run_export(
     let (root, rows) = load_rows(state, ids)?;
     let mut exported = 0u64;
     let mut failures = Vec::new();
+    let mut entries = Vec::new();
     let mut canceled = false;
 
     for (index, id) in ids.iter().enumerate() {
@@ -205,10 +318,31 @@ fn run_export(
         }
 
         let Some(row) = rows.get(id) else {
+            let error = "图片不存在或已删除".to_string();
             failures.push(ExportFailure {
                 id: *id,
                 rel_path: String::new(),
-                error: "图片不存在或已删除".to_string(),
+                error: error.clone(),
+            });
+            entries.push(ExportManifestEntry {
+                id: *id,
+                rel_path: String::new(),
+                output_path: None,
+                exported: false,
+                error: Some(error),
+                positive_prompt: None,
+                negative_prompt: None,
+                model: None,
+                loras: None,
+                sampler: None,
+                steps: None,
+                cfg: None,
+                seed: None,
+                width: None,
+                height: None,
+                format: String::new(),
+                parse_status: String::new(),
+                metadata_source: None,
             });
             set_progress(app, &state.exporter, |progress| {
                 progress.done = index as u64 + 1;
@@ -224,15 +358,42 @@ fn run_export(
             progress.current = Some(row.rel_path.clone());
         });
 
-        let result = export_row(&root, row, output_dir, scale_percent);
-        match result {
-            Ok(()) => exported += 1,
-            Err(error) => failures.push(ExportFailure {
-                id: row.id,
-                rel_path: row.rel_path.clone(),
-                error: error.to_string(),
-            }),
-        }
+        let result = export_row(&root, row, output_dir, settings.scale_percent);
+        let (success, output_path, error) = match result {
+            Ok(path) => {
+                exported += 1;
+                (true, Some(relative_display(output_dir, &path)), None)
+            }
+            Err(error) => {
+                let message = error.to_string();
+                failures.push(ExportFailure {
+                    id: row.id,
+                    rel_path: row.rel_path.clone(),
+                    error: message.clone(),
+                });
+                (false, None, Some(message))
+            }
+        };
+        entries.push(ExportManifestEntry {
+            id: row.id,
+            rel_path: row.rel_path.clone(),
+            output_path,
+            exported: success,
+            error,
+            positive_prompt: row.positive_prompt.clone(),
+            negative_prompt: row.negative_prompt.clone(),
+            model: row.model_name.clone(),
+            loras: row.loras.clone(),
+            sampler: row.sampler.clone(),
+            steps: row.steps,
+            cfg: row.cfg,
+            seed: row.seed,
+            width: row.width,
+            height: row.height,
+            format: row.format.clone(),
+            parse_status: row.parse_status.clone(),
+            metadata_source: row.metadata_source.clone(),
+        });
 
         set_progress(app, &state.exporter, |progress| {
             progress.done = index as u64 + 1;
@@ -241,18 +402,229 @@ fn run_export(
         });
     }
 
+    let metadata_file = if settings.include_metadata && !entries.is_empty() {
+        Some(write_manifest(
+            output_dir,
+            settings.metadata_format,
+            &entries,
+        )?)
+    } else {
+        None
+    };
+
     Ok(ExportResult {
         exported,
         failed: failures,
         canceled,
         output_dir: output_dir.display().to_string(),
+        metadata_file,
     })
+}
+
+fn relative_display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+fn write_manifest(
+    output_dir: &Path,
+    format: &str,
+    entries: &[ExportManifestEntry],
+) -> Result<String, String> {
+    let extension = match format {
+        "json" => "json",
+        "csv" => "csv",
+        other => return Err(format!("不支持的元数据清单格式: {other}")),
+    };
+    let path = unique_destination(&output_dir.join(format!("pixtrace-export.{extension}")));
+    let bytes = if extension == "json" {
+        serde_json::to_vec_pretty(entries).map_err(|error| error.to_string())?
+    } else {
+        manifest_csv(entries)
+    };
+    write_bytes_atomic(&path, &bytes).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
+}
+
+fn export_metadata_impl(
+    app: &AppHandle,
+    ids: Vec<i64>,
+    output_path: PathBuf,
+    format: &str,
+) -> Result<String, String> {
+    let format = format.to_ascii_lowercase();
+    if !matches!(format.as_str(), "json" | "csv") {
+        return Err("元数据清单格式仅支持 JSON 或 CSV".to_string());
+    }
+    let state = app.state::<AppState>();
+    let (_, rows) = load_rows(&state, &ids)?;
+    let records: Vec<MetadataRecord> = ids
+        .iter()
+        .filter_map(|id| rows.get(id))
+        .map(MetadataRecord::from_row)
+        .collect();
+    let bytes = if format == "json" {
+        serde_json::to_vec_pretty(&records).map_err(|error| error.to_string())?
+    } else {
+        metadata_csv(&records)
+    };
+    if let Some(parent) = output_path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    write_bytes_atomic(&output_path, &bytes).map_err(|error| error.to_string())?;
+    Ok(output_path.display().to_string())
+}
+
+fn metadata_csv(entries: &[MetadataRecord]) -> Vec<u8> {
+    let mut output = String::from("\u{feff}");
+    output.push_str(
+        "id,rel_path,positive_prompt,negative_prompt,model,loras,sampler,steps,cfg,seed,width,height,format,parse_status,metadata_source\n",
+    );
+    for entry in entries {
+        let fields = [
+            entry.id.to_string(),
+            entry.rel_path.clone(),
+            entry.positive_prompt.clone().unwrap_or_default(),
+            entry.negative_prompt.clone().unwrap_or_default(),
+            entry.model.clone().unwrap_or_default(),
+            entry.loras.clone().unwrap_or_default(),
+            entry.sampler.clone().unwrap_or_default(),
+            entry
+                .steps
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry.cfg.map(|value| value.to_string()).unwrap_or_default(),
+            entry
+                .seed
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry
+                .width
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry
+                .height
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry.format.clone(),
+            entry.parse_status.clone(),
+            entry.metadata_source.clone().unwrap_or_default(),
+        ];
+        output.push_str(
+            &fields
+                .iter()
+                .map(|value| csv_escape(value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        output.push('\n');
+    }
+    output.into_bytes()
+}
+fn manifest_csv(entries: &[ExportManifestEntry]) -> Vec<u8> {
+    let mut output = String::from("\u{feff}");
+    output.push_str(
+        "id,rel_path,output_path,exported,error,positive_prompt,negative_prompt,model,loras,sampler,steps,cfg,seed,width,height,format,parse_status,metadata_source\n",
+    );
+    for entry in entries {
+        let fields = [
+            entry.id.to_string(),
+            entry.rel_path.clone(),
+            entry.output_path.clone().unwrap_or_default(),
+            entry.exported.to_string(),
+            entry.error.clone().unwrap_or_default(),
+            entry.positive_prompt.clone().unwrap_or_default(),
+            entry.negative_prompt.clone().unwrap_or_default(),
+            entry.model.clone().unwrap_or_default(),
+            entry.loras.clone().unwrap_or_default(),
+            entry.sampler.clone().unwrap_or_default(),
+            entry
+                .steps
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry.cfg.map(|value| value.to_string()).unwrap_or_default(),
+            entry
+                .seed
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry
+                .width
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry
+                .height
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            entry.format.clone(),
+            entry.parse_status.clone(),
+            entry.metadata_source.clone().unwrap_or_default(),
+        ];
+        output.push_str(
+            &fields
+                .iter()
+                .map(|value| csv_escape(value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        output.push('\n');
+    }
+    output.into_bytes()
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temp = temp_path(path);
+    let result = (|| -> Result<()> {
+        let mut file =
+            File::create(&temp).with_context(|| format!("创建临时文件失败: {}", temp.display()))?;
+        file.write_all(bytes)
+            .with_context(|| format!("写入文件失败: {}", path.display()))?;
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = replace_file(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("保存文件失败: {}", path.display()));
+    }
+    Ok(())
+}
+
+fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if destination.exists() {
+        fs::remove_file(destination)?;
+    }
+    fs::rename(source, destination)
 }
 
 struct ExportRow {
     id: i64,
     rel_path: String,
     format: String,
+    positive_prompt: Option<String>,
+    negative_prompt: Option<String>,
+    model_name: Option<String>,
+    loras: Option<String>,
+    sampler: Option<String>,
+    steps: Option<i64>,
+    cfg: Option<f64>,
+    seed: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    parse_status: String,
+    metadata_source: Option<String>,
 }
 
 fn load_rows(
@@ -274,7 +646,10 @@ fn load_rows(
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT id, rel_path, format FROM image
+            "SELECT id, rel_path, format, positive_prompt, negative_prompt,
+                    model_name, loras, sampler, steps, cfg, seed, width, height,
+                    parse_status, metadata_source
+             FROM image
              WHERE id IN ({placeholders}) AND deleted_at IS NULL"
         );
         let mut statement = workspace
@@ -287,6 +662,18 @@ fn load_rows(
                     id: row.get(0)?,
                     rel_path: row.get(1)?,
                     format: row.get(2)?,
+                    positive_prompt: row.get(3)?,
+                    negative_prompt: row.get(4)?,
+                    model_name: row.get(5)?,
+                    loras: row.get(6)?,
+                    sampler: row.get(7)?,
+                    steps: row.get(8)?,
+                    cfg: row.get(9)?,
+                    seed: row.get(10)?,
+                    width: row.get(11)?,
+                    height: row.get(12)?,
+                    parse_status: row.get(13)?,
+                    metadata_source: row.get(14)?,
                 })
             })
             .map_err(|error| error.to_string())?;
@@ -298,7 +685,12 @@ fn load_rows(
     Ok((workspace.root.clone(), rows))
 }
 
-fn export_row(root: &Path, row: &ExportRow, output_dir: &Path, scale_percent: u32) -> Result<()> {
+fn export_row(
+    root: &Path,
+    row: &ExportRow,
+    output_dir: &Path,
+    scale_percent: u32,
+) -> Result<PathBuf> {
     let source = resolve_under_root(root, &row.rel_path)
         .with_context(|| format!("图片路径无效: {}", row.rel_path))?;
     let relative = Path::new(&row.rel_path);
@@ -315,7 +707,19 @@ fn export_row(root: &Path, row: &ExportRow, output_dir: &Path, scale_percent: u3
             .with_context(|| format!("创建导出子目录失败: {}", parent.display()))?;
     }
     export_image(&source, &destination, &row.format, scale_percent)
-        .with_context(|| format!("导出 {} 失败", row.rel_path))
+        .with_context(|| format!("导出 {} 失败", row.rel_path))?;
+    Ok(destination)
+}
+
+pub fn load_image_oriented(source: &Path) -> Result<DynamicImage> {
+    let mut decoder = ImageReader::open(source)
+        .with_context(|| format!("打开图片失败: {}", source.display()))?
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
 }
 
 pub fn export_image(
@@ -324,13 +728,7 @@ pub fn export_image(
     format: &str,
     scale_percent: u32,
 ) -> Result<()> {
-    let mut decoder = ImageReader::open(source)
-        .with_context(|| format!("打开图片失败: {}", source.display()))?
-        .with_guessed_format()?
-        .into_decoder()?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
+    let mut image = load_image_oriented(source)?;
 
     if scale_percent < MAX_SCALE_PERCENT {
         let width = scaled_dimension(image.width(), scale_percent);
@@ -639,5 +1037,63 @@ mod tests {
             unique_destination(&existing),
             dir.path().join("image (1).png")
         );
+    }
+
+    #[test]
+    fn writes_json_and_csv_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries = vec![ExportManifestEntry {
+            id: 1,
+            rel_path: "a.png".to_string(),
+            output_path: Some("a.png".to_string()),
+            exported: true,
+            error: None,
+            positive_prompt: Some("masterpiece, 1girl".to_string()),
+            negative_prompt: Some("lowres".to_string()),
+            model: Some("model.safetensors".to_string()),
+            loras: None,
+            sampler: Some("euler".to_string()),
+            steps: Some(20),
+            cfg: Some(7.0),
+            seed: Some(42),
+            width: Some(512),
+            height: Some(768),
+            format: "png".to_string(),
+            parse_status: "ok".to_string(),
+            metadata_source: Some("png-text".to_string()),
+        }];
+        let json = write_manifest(dir.path(), "json", &entries).unwrap();
+        let json_text = fs::read_to_string(json).unwrap();
+        assert!(json_text.contains("\"positivePrompt\""));
+        assert!(json_text.contains("masterpiece, 1girl"));
+
+        let csv = write_manifest(dir.path(), "csv", &entries).unwrap();
+        let csv_text = fs::read_to_string(csv).unwrap();
+        assert!(csv_text.starts_with('\u{feff}'));
+        assert!(csv_text.contains("positive_prompt"));
+        assert!(csv_text.contains("\"masterpiece, 1girl\""));
+    }
+
+    #[test]
+    fn metadata_csv_escapes_prompts() {
+        let records = vec![MetadataRecord {
+            id: 7,
+            rel_path: "a.png".to_string(),
+            positive_prompt: Some("line one\nline \"two\"".to_string()),
+            negative_prompt: None,
+            model: None,
+            loras: None,
+            sampler: None,
+            steps: None,
+            cfg: None,
+            seed: None,
+            width: None,
+            height: None,
+            format: "png".to_string(),
+            parse_status: "ok".to_string(),
+            metadata_source: None,
+        }];
+        let text = String::from_utf8(metadata_csv(&records)).unwrap();
+        assert!(text.contains("\"line one\nline \"\"two\"\"\""));
     }
 }
