@@ -17,6 +17,19 @@ const modeLabel = computed(() =>
 
 const ratingRows = [5, 4, 3, 2, 1];
 
+const formatOptions = [
+  { value: "png", label: "PNG" },
+  { value: "jpg", label: "JPEG" },
+  { value: "webp", label: "WebP" },
+];
+
+const statusOptions = [
+  { value: "ok", label: "已解析" },
+  { value: "partial", label: "部分解析" },
+  { value: "no_meta", label: "无元数据" },
+  { value: "error", label: "解析失败" },
+];
+
 const allActive = computed(
   () =>
     library.viewMode === "grid" &&
@@ -68,6 +81,45 @@ function showUnrated() {
 function showRating(stars: number) {
   goLibrary();
   library.showRating(stars);
+}
+
+function toggleLora(name: string, checked: boolean) {
+  const next = new Set(library.loras);
+  if (checked) next.add(name);
+  else next.delete(name);
+  library.setLoras([...next]);
+}
+
+function toggleFormat(value: string, checked: boolean) {
+  const next = new Set(library.formats);
+  if (checked) next.add(value);
+  else next.delete(value);
+  library.setFormats([...next]);
+}
+
+function toggleStatus(value: string, checked: boolean) {
+  const next = new Set(library.parseStatuses);
+  if (checked) next.add(value);
+  else next.delete(value);
+  library.setParseStatuses([...next]);
+}
+
+function numberValue(event: Event): number | null {
+  const raw = (event.target as HTMLInputElement).value.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+}
+
+function decimalValue(event: Event): number | null {
+  const raw = (event.target as HTMLInputElement).value.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function dateValue(event: Event): string | null {
+  return (event.target as HTMLInputElement).value || null;
 }
 </script>
 
@@ -183,6 +235,194 @@ function showRating(stars: number) {
         <input v-model="workflowValue" type="checkbox" />
         <span>仅含工作流</span>
       </label>
+
+      <details class="filter-details">
+        <summary>更多筛选</summary>
+        <div class="filter-details-body">
+          <div class="filter-field">
+            <span class="filter-label">LoRA</span>
+            <div
+              v-if="library.filterOptions.loras.length"
+              class="filter-multi"
+            >
+              <label
+                v-for="name in library.filterOptions.loras"
+                :key="name"
+                class="filter-check compact"
+                :title="name"
+              >
+                <input
+                  type="checkbox"
+                  :checked="library.loras.includes(name)"
+                  @change="
+                    toggleLora(
+                      name,
+                      ($event.target as HTMLInputElement).checked,
+                    )
+                  "
+                />
+                <span>{{ name }}</span>
+              </label>
+            </div>
+            <span v-else class="filter-hint">暂无 LoRA</span>
+          </div>
+
+          <div class="filter-field">
+            <span class="filter-label">格式</span>
+            <div class="filter-multi horizontal">
+              <label
+                v-for="option in formatOptions"
+                :key="option.value"
+                class="filter-check"
+              >
+                <input
+                  type="checkbox"
+                  :checked="library.formats.includes(option.value)"
+                  @change="
+                    toggleFormat(
+                      option.value,
+                      ($event.target as HTMLInputElement).checked,
+                    )
+                  "
+                />
+                <span>{{ option.label }}</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <span class="filter-label">解析状态</span>
+            <div class="filter-multi horizontal">
+              <label
+                v-for="option in statusOptions"
+                :key="option.value"
+                class="filter-check"
+              >
+                <input
+                  type="checkbox"
+                  :checked="library.parseStatuses.includes(option.value)"
+                  @change="
+                    toggleStatus(
+                      option.value,
+                      ($event.target as HTMLInputElement).checked,
+                    )
+                  "
+                />
+                <span>{{ option.label }}</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="filter-grid">
+            <label class="filter-field">
+              <span class="filter-label">开始日期</span>
+              <input
+                class="filter-input"
+                type="date"
+                :value="library.dateFrom ?? ''"
+                @change="library.setDateFrom(dateValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">结束日期</span>
+              <input
+                class="filter-input"
+                type="date"
+                :value="library.dateTo ?? ''"
+                @change="library.setDateTo(dateValue($event))"
+              />
+            </label>
+          </div>
+
+          <div class="filter-grid">
+            <label class="filter-field">
+              <span class="filter-label">最小宽</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                :value="library.widthMin ?? ''"
+                @change="library.setWidthMin(numberValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">最大宽</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                :value="library.widthMax ?? ''"
+                @change="library.setWidthMax(numberValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">最小高</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                :value="library.heightMin ?? ''"
+                @change="library.setHeightMin(numberValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">最大高</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                :value="library.heightMax ?? ''"
+                @change="library.setHeightMax(numberValue($event))"
+              />
+            </label>
+          </div>
+
+          <div class="filter-grid">
+            <label class="filter-field">
+              <span class="filter-label">最小步数</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                :value="library.stepsMin ?? ''"
+                @change="library.setStepsMin(numberValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">最大步数</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                :value="library.stepsMax ?? ''"
+                @change="library.setStepsMax(numberValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">最小 CFG</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                step="0.1"
+                :value="library.cfgMin ?? ''"
+                @change="library.setCfgMin(decimalValue($event))"
+              />
+            </label>
+            <label class="filter-field">
+              <span class="filter-label">最大 CFG</span>
+              <input
+                class="filter-input"
+                type="number"
+                min="0"
+                step="0.1"
+                :value="library.cfgMax ?? ''"
+                @change="library.setCfgMax(decimalValue($event))"
+              />
+            </label>
+          </div>
+        </div>
+      </details>
 
       <button
         v-if="library.hasFilters"

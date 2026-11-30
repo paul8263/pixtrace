@@ -31,7 +31,7 @@ fn migrates_v2_database_with_metadata_source_column() {
     drop(conn);
 
     let conn = db::open(&path).unwrap();
-    assert_eq!(db::schema_version(&conn).unwrap(), 3);
+    assert_eq!(db::schema_version(&conn).unwrap(), 4);
     let columns: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('image') WHERE name = 'metadata_source'",
@@ -40,4 +40,13 @@ fn migrates_v2_database_with_metadata_source_column() {
         )
         .unwrap();
     assert_eq!(columns, 1);
+    let indexes: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name IN ('idx_image_steps', 'idx_image_format')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexes, 2);
 }

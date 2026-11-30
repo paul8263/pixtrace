@@ -328,6 +328,7 @@ pub fn list_images(
         return Ok(SearchResult {
             items: Vec::new(),
             total: 0,
+            warnings: Vec::new(),
         });
     };
     query::search(
@@ -356,6 +357,7 @@ pub fn search_images(
         return Ok(SearchResult {
             items: Vec::new(),
             total: 0,
+            warnings: Vec::new(),
         });
     };
     let params = SearchParams {

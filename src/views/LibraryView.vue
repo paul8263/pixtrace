@@ -157,6 +157,17 @@ function exportFromMenu() {
           </button>
         </div>
 
+        <div v-if="library.searchWarnings.length" class="library-notice">
+          <span>搜索提示：{{ library.searchWarnings.join("；") }}</span>
+          <button
+            class="link-button"
+            type="button"
+            @click="library.clearSearchWarnings()"
+          >
+            关闭
+          </button>
+        </div>
+
         <VirtualImageGrid />
       </template>
     </template>

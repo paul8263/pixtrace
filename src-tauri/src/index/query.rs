@@ -1,8 +1,13 @@
+use std::collections::HashMap;
+
 use anyhow::Result;
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 
+use crate::index::fields::{
+    self, BoolFilter, DateFilter, ListFilter, NumberFilter, QueryFilters, SizeFilter,
+};
 use crate::prompt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -35,6 +40,32 @@ pub struct SearchParams {
     #[serde(default)]
     pub prompt_hash: Option<String>,
     #[serde(default)]
+    pub loras: Vec<String>,
+    #[serde(default)]
+    pub formats: Vec<String>,
+    #[serde(default)]
+    pub parse_statuses: Vec<String>,
+    #[serde(default)]
+    pub date_from: Option<String>,
+    #[serde(default)]
+    pub date_to: Option<String>,
+    #[serde(default)]
+    pub width_min: Option<u32>,
+    #[serde(default)]
+    pub width_max: Option<u32>,
+    #[serde(default)]
+    pub height_min: Option<u32>,
+    #[serde(default)]
+    pub height_max: Option<u32>,
+    #[serde(default)]
+    pub steps_min: Option<i64>,
+    #[serde(default)]
+    pub steps_max: Option<i64>,
+    #[serde(default)]
+    pub cfg_min: Option<f64>,
+    #[serde(default)]
+    pub cfg_max: Option<f64>,
+    #[serde(default)]
     pub sort: Sort,
     #[serde(default)]
     pub offset: u32,
@@ -53,6 +84,19 @@ impl Default for SearchParams {
             min_rating: None,
             unrated: false,
             prompt_hash: None,
+            loras: Vec::new(),
+            formats: Vec::new(),
+            parse_statuses: Vec::new(),
+            date_from: None,
+            date_to: None,
+            width_min: None,
+            width_max: None,
+            height_min: None,
+            height_max: None,
+            steps_min: None,
+            steps_max: None,
+            cfg_min: None,
+            cfg_max: None,
             sort: Sort::Relevance,
             offset: 0,
             limit: 200,
@@ -83,6 +127,7 @@ pub struct ImageRow {
 pub struct SearchResult {
     pub items: Vec<ImageRow>,
     pub total: u64,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -90,6 +135,9 @@ pub struct SearchResult {
 pub struct FilterOptions {
     pub models: Vec<String>,
     pub samplers: Vec<String>,
+    pub loras: Vec<String>,
+    pub formats: Vec<String>,
+    pub parse_statuses: Vec<String>,
     pub unrated: u64,
     pub stars_exact: [u64; 5],
     pub stars_min: [u64; 5],
@@ -104,19 +152,31 @@ struct QueryTerm {
 
 struct QueryParts {
     has_fts: bool,
-    from: &'static str,
+    from: String,
     where_sql: String,
     values: Vec<Value>,
 }
 
-fn build_query_parts(params: &SearchParams) -> QueryParts {
-    let (match_expr, exclude_expr) = build_fts_query(&params.query);
+fn build_query_parts(params: &SearchParams) -> (QueryParts, Vec<String>) {
+    let parsed = fields::parse_query(&params.query);
+    let mut filters = parsed.filters;
+    merge_params(&mut filters, params);
+
+    let (match_expr, exclude_expr) = build_fts_query(&parsed.fts, &filters.loras);
     let has_fts = match_expr.is_some();
-    let from = if has_fts {
-        "FROM image i JOIN image_fts ON image_fts.rowid = i.id"
-    } else {
-        "FROM image i"
-    };
+    let need_rating = !filters.ratings.is_empty() || filters.unrated || params.sort == Sort::Rating;
+    let need_asset = !filters.has_workflow.is_empty();
+
+    let mut from = String::from("FROM image i");
+    if has_fts {
+        from.push_str(" JOIN image_fts ON image_fts.rowid = i.id");
+    }
+    if need_rating {
+        from.push_str(" LEFT JOIN image_rating r ON r.rel_path = i.rel_path");
+    }
+    if need_asset {
+        from.push_str(" LEFT JOIN image_asset a ON a.image_id = i.id");
+    }
 
     let mut values: Vec<Value> = Vec::new();
     let mut clauses = vec!["i.deleted_at IS NULL".to_string()];
@@ -132,40 +192,61 @@ fn build_query_parts(params: &SearchParams) -> QueryParts {
             bind(&mut values, Value::Text(expr.clone()))
         ));
     }
-    if let Some(model) = non_empty(&params.model) {
-        clauses.push(format!(
-            "i.model_name = {}",
-            bind(&mut values, Value::Text(model.to_string()))
+
+    for filter in &filters.models {
+        clauses.push(list_clause("i.model_name", filter, &mut values));
+    }
+    for filter in &filters.samplers {
+        clauses.push(list_clause("i.sampler", filter, &mut values));
+    }
+    for filter in &filters.formats {
+        let filter = expanded_format_filter(filter);
+        clauses.push(list_clause("i.format", &filter, &mut values));
+    }
+    for filter in &filters.statuses {
+        clauses.push(list_clause("i.parse_status", filter, &mut values));
+    }
+    for filter in &filters.seeds {
+        clauses.push(number_clause_i64("i.seed", filter, &mut values));
+    }
+    for filter in &filters.steps {
+        clauses.push(number_clause_i64("i.steps", filter, &mut values));
+    }
+    for filter in &filters.cfg {
+        clauses.push(number_clause_f64("i.cfg", filter, &mut values));
+    }
+    for filter in &filters.ratings {
+        clauses.push(number_clause_i64("r.stars", filter, &mut values));
+    }
+    if filters.unrated {
+        clauses.push("r.stars IS NULL".to_string());
+    }
+    for filter in &filters.dates {
+        clauses.push(date_clause("i.mtime_ns", filter, &mut values));
+    }
+    for filter in &filters.sizes {
+        clauses.push(size_clause(filter, &mut values));
+    }
+    for filter in &filters.has_workflow {
+        clauses.push(bool_clause(
+            "a.workflow_json IS NOT NULL",
+            "a.workflow_json IS NULL",
+            filter,
         ));
     }
-    if let Some(sampler) = non_empty(&params.sampler) {
-        clauses.push(format!(
-            "i.sampler = {}",
-            bind(&mut values, Value::Text(sampler.to_string()))
+    for filter in &filters.has_lora {
+        clauses.push(bool_clause(
+            "(i.loras IS NOT NULL AND i.loras <> '')",
+            "(i.loras IS NULL OR i.loras = '')",
+            filter,
         ));
     }
-    if params.has_workflow {
-        clauses.push(
-            "EXISTS (SELECT 1 FROM image_asset a WHERE a.image_id = i.id AND a.workflow_json IS NOT NULL)"
-                .to_string(),
-        );
-    }
-    if let Some(rating) = params.rating.filter(|value| (1..=5).contains(value)) {
-        clauses.push(format!(
-            "(SELECT stars FROM image_rating WHERE rel_path = i.rel_path) = {}",
-            bind(&mut values, Value::Integer(i64::from(rating)))
+    for filter in &filters.has_error {
+        clauses.push(bool_clause(
+            "i.parse_status = 'error'",
+            "i.parse_status <> 'error'",
+            filter,
         ));
-    }
-    if let Some(min_rating) = params.min_rating.filter(|value| (1..=5).contains(value)) {
-        clauses.push(format!(
-            "(SELECT stars FROM image_rating WHERE rel_path = i.rel_path) >= {}",
-            bind(&mut values, Value::Integer(i64::from(min_rating)))
-        ));
-    }
-    if params.unrated {
-        clauses.push(
-            "NOT EXISTS (SELECT 1 FROM image_rating WHERE rel_path = i.rel_path)".to_string(),
-        );
     }
     if let Some(hash) = non_empty(&params.prompt_hash) {
         clauses.push(format!(
@@ -173,21 +254,318 @@ fn build_query_parts(params: &SearchParams) -> QueryParts {
             bind(&mut values, Value::Text(hash.to_string()))
         ));
     }
-    QueryParts {
-        has_fts,
-        from,
-        where_sql: clauses.join(" AND "),
+
+    (
+        QueryParts {
+            has_fts,
+            from,
+            where_sql: clauses.join(" AND "),
+            values,
+        },
+        parsed.warnings,
+    )
+}
+
+fn merge_params(filters: &mut QueryFilters, params: &SearchParams) {
+    if let Some(model) = non_empty(&params.model) {
+        filters
+            .models
+            .push(list_filter(vec![model.to_string()], false));
+    }
+    if let Some(sampler) = non_empty(&params.sampler) {
+        filters
+            .samplers
+            .push(list_filter(vec![sampler.to_string()], false));
+    }
+    if !params.loras.is_empty() {
+        filters.loras.push(list_filter(params.loras.clone(), false));
+    }
+    if !params.formats.is_empty() {
+        filters
+            .formats
+            .push(list_filter(params.formats.clone(), false));
+    }
+    if !params.parse_statuses.is_empty() {
+        filters
+            .statuses
+            .push(list_filter(params.parse_statuses.clone(), false));
+    }
+    if params.has_workflow {
+        filters.has_workflow.push(BoolFilter { exclude: false });
+    }
+    if let Some(rating) = params.rating.filter(|value| (1..=5).contains(value)) {
+        filters.ratings.push(NumberFilter {
+            min: Some(i64::from(rating)),
+            max: Some(i64::from(rating)),
+            min_inclusive: true,
+            max_inclusive: true,
+            exclude: false,
+        });
+    }
+    if let Some(min_rating) = params.min_rating.filter(|value| (1..=5).contains(value)) {
+        filters.ratings.push(NumberFilter {
+            min: Some(i64::from(min_rating)),
+            max: None,
+            min_inclusive: true,
+            max_inclusive: true,
+            exclude: false,
+        });
+    }
+    if params.unrated {
+        filters.unrated = true;
+    }
+    if params.date_from.is_some() || params.date_to.is_some() {
+        filters.dates.push(DateFilter {
+            from: params.date_from.clone(),
+            from_inclusive: true,
+            to: params.date_to.clone(),
+            to_inclusive: true,
+            exclude: false,
+        });
+    }
+    if params.width_min.is_some()
+        || params.width_max.is_some()
+        || params.height_min.is_some()
+        || params.height_max.is_some()
+    {
+        filters.sizes.push(SizeFilter {
+            width_min: params.width_min,
+            width_max: params.width_max,
+            width_min_inclusive: true,
+            width_max_inclusive: true,
+            height_min: params.height_min,
+            height_max: params.height_max,
+            height_min_inclusive: true,
+            height_max_inclusive: true,
+            exclude: false,
+        });
+    }
+    if params.steps_min.is_some() || params.steps_max.is_some() {
+        filters.steps.push(NumberFilter {
+            min: params.steps_min,
+            max: params.steps_max,
+            min_inclusive: true,
+            max_inclusive: true,
+            exclude: false,
+        });
+    }
+    if params.cfg_min.is_some() || params.cfg_max.is_some() {
+        filters.cfg.push(NumberFilter {
+            min: params.cfg_min,
+            max: params.cfg_max,
+            min_inclusive: true,
+            max_inclusive: true,
+            exclude: false,
+        });
+    }
+}
+
+fn list_filter(values: Vec<String>, exclude: bool) -> ListFilter {
+    ListFilter {
         values,
+        exclude,
+        exact: true,
+    }
+}
+
+fn list_clause(column: &str, filter: &ListFilter, values: &mut Vec<Value>) -> String {
+    if filter.exact {
+        let placeholders = filter
+            .values
+            .iter()
+            .map(|value| bind(values, Value::Text(value.clone())))
+            .collect::<Vec<_>>()
+            .join(",");
+        if filter.exclude {
+            format!("({column} IS NULL OR {column} NOT IN ({placeholders}))")
+        } else {
+            format!("{column} IN ({placeholders})")
+        }
+    } else {
+        let conditions = filter
+            .values
+            .iter()
+            .map(|value| {
+                format!(
+                    "{column} LIKE {}",
+                    bind(values, Value::Text(format!("%{value}%")))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if filter.exclude {
+            format!("({column} IS NULL OR NOT ({conditions}))")
+        } else {
+            format!("({conditions})")
+        }
+    }
+}
+
+fn expanded_format_filter(filter: &ListFilter) -> ListFilter {
+    let mut values = Vec::new();
+    for value in &filter.values {
+        let value = value.to_ascii_lowercase();
+        if value == "jpg" || value == "jpeg" {
+            for item in ["jpg", "jpeg"] {
+                if !values.iter().any(|existing| existing == item) {
+                    values.push(item.to_string());
+                }
+            }
+        } else if !values.iter().any(|existing| existing == &value) {
+            values.push(value);
+        }
+    }
+    ListFilter {
+        values,
+        exclude: filter.exclude,
+        exact: filter.exact,
+    }
+}
+
+fn number_clause_i64(column: &str, filter: &NumberFilter<i64>, values: &mut Vec<Value>) -> String {
+    let mut conditions = Vec::new();
+    if let Some(min) = filter.min {
+        conditions.push(format!(
+            "{column} {} {}",
+            if filter.min_inclusive { ">=" } else { ">" },
+            bind(values, Value::Integer(min))
+        ));
+    }
+    if let Some(max) = filter.max {
+        conditions.push(format!(
+            "{column} {} {}",
+            if filter.max_inclusive { "<=" } else { "<" },
+            bind(values, Value::Integer(max))
+        ));
+    }
+    wrap_exclude(column, &filter.exclude, &conditions)
+}
+
+fn number_clause_f64(column: &str, filter: &NumberFilter<f64>, values: &mut Vec<Value>) -> String {
+    let mut conditions = Vec::new();
+    if let Some(min) = filter.min {
+        conditions.push(format!(
+            "{column} {} {}",
+            if filter.min_inclusive { ">=" } else { ">" },
+            bind(values, Value::Real(min))
+        ));
+    }
+    if let Some(max) = filter.max {
+        conditions.push(format!(
+            "{column} {} {}",
+            if filter.max_inclusive { "<=" } else { "<" },
+            bind(values, Value::Real(max))
+        ));
+    }
+    wrap_exclude(column, &filter.exclude, &conditions)
+}
+
+fn wrap_exclude(column: &str, exclude: &bool, conditions: &[String]) -> String {
+    let condition = conditions.join(" AND ");
+    if *exclude {
+        format!("({column} IS NULL OR NOT ({condition}))")
+    } else {
+        condition
+    }
+}
+
+fn date_clause(column: &str, filter: &DateFilter, values: &mut Vec<Value>) -> String {
+    let expression = format!("date({column} / 1000000000, 'unixepoch', 'localtime')");
+    let mut conditions = Vec::new();
+    if let Some(from) = &filter.from {
+        conditions.push(format!(
+            "{expression} {} {}",
+            if filter.from_inclusive { ">=" } else { ">" },
+            bind(values, Value::Text(from.clone()))
+        ));
+    }
+    if let Some(to) = &filter.to {
+        conditions.push(format!(
+            "{expression} {} {}",
+            if filter.to_inclusive { "<=" } else { "<" },
+            bind(values, Value::Text(to.clone()))
+        ));
+    }
+    let condition = conditions.join(" AND ");
+    if filter.exclude {
+        format!("NOT ({condition})")
+    } else {
+        condition
+    }
+}
+
+fn size_clause(filter: &SizeFilter, values: &mut Vec<Value>) -> String {
+    let mut conditions = Vec::new();
+    if let Some(min) = filter.width_min {
+        conditions.push(format!(
+            "i.width {} {}",
+            if filter.width_min_inclusive {
+                ">="
+            } else {
+                ">"
+            },
+            bind(values, Value::Integer(i64::from(min)))
+        ));
+    }
+    if let Some(max) = filter.width_max {
+        conditions.push(format!(
+            "i.width {} {}",
+            if filter.width_max_inclusive {
+                "<="
+            } else {
+                "<"
+            },
+            bind(values, Value::Integer(i64::from(max)))
+        ));
+    }
+    if let Some(min) = filter.height_min {
+        conditions.push(format!(
+            "i.height {} {}",
+            if filter.height_min_inclusive {
+                ">="
+            } else {
+                ">"
+            },
+            bind(values, Value::Integer(i64::from(min)))
+        ));
+    }
+    if let Some(max) = filter.height_max {
+        conditions.push(format!(
+            "i.height {} {}",
+            if filter.height_max_inclusive {
+                "<="
+            } else {
+                "<"
+            },
+            bind(values, Value::Integer(i64::from(max)))
+        ));
+    }
+    let condition = conditions.join(" AND ");
+    if filter.exclude {
+        format!("(i.width IS NULL OR i.height IS NULL OR NOT ({condition}))")
+    } else {
+        condition
+    }
+}
+
+fn bool_clause(include: &str, exclude: &str, filter: &BoolFilter) -> String {
+    if filter.exclude {
+        exclude.to_string()
+    } else {
+        include.to_string()
     }
 }
 
 pub fn list_ids(conn: &Connection, params: &SearchParams) -> Result<Vec<i64>> {
-    let QueryParts {
-        from,
-        where_sql,
-        values,
-        ..
-    } = build_query_parts(params);
+    let (
+        QueryParts {
+            from,
+            where_sql,
+            values,
+            ..
+        },
+        _,
+    ) = build_query_parts(params);
     let sql = format!("SELECT i.id {from} WHERE {where_sql} ORDER BY i.id");
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map(params_from_iter(values.iter()), |row| row.get(0))?;
@@ -195,12 +573,15 @@ pub fn list_ids(conn: &Connection, params: &SearchParams) -> Result<Vec<i64>> {
 }
 
 pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> {
-    let QueryParts {
-        has_fts,
-        from,
-        where_sql,
-        mut values,
-    } = build_query_parts(params);
+    let (
+        QueryParts {
+            has_fts,
+            from,
+            where_sql,
+            mut values,
+        },
+        warnings,
+    ) = build_query_parts(params);
 
     let count_sql = format!("SELECT COUNT(*) {from} WHERE {where_sql}");
     let total: i64 = conn.query_row(&count_sql, params_from_iter(values.iter()), |row| {
@@ -210,10 +591,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
     let order_sql = match params.sort {
         Sort::Mtime => "i.mtime_ns DESC, i.rel_path ASC",
         Sort::Path => "i.rel_path ASC",
-        Sort::Rating => {
-            "(SELECT stars FROM image_rating WHERE rel_path = i.rel_path) DESC,
-             i.mtime_ns DESC, i.rel_path ASC"
-        }
+        Sort::Rating => "r.stars DESC, i.mtime_ns DESC, i.rel_path ASC",
         Sort::Relevance if has_fts => "bm25(image_fts) ASC, i.rel_path ASC",
         Sort::Relevance => "i.rel_path ASC",
     };
@@ -250,6 +628,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
     Ok(SearchResult {
         items,
         total: total.max(0) as u64,
+        warnings,
     })
 }
 
@@ -293,10 +672,38 @@ pub fn filter_options(conn: &Connection) -> Result<FilterOptions> {
     Ok(FilterOptions {
         models: collect_column(conn, "model_name")?,
         samplers: collect_column(conn, "sampler")?,
+        loras: collect_loras(conn)?,
+        formats: collect_column(conn, "format")?,
+        parse_statuses: collect_column(conn, "parse_status")?,
         unrated: unrated.max(0) as u64,
         stars_exact,
         stars_min,
     })
+}
+
+fn collect_loras(conn: &Connection) -> Result<Vec<String>> {
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    let mut statement = conn.prepare(
+        "SELECT loras FROM image
+         WHERE deleted_at IS NULL AND loras IS NOT NULL AND loras <> ''",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    for row in rows {
+        let text = row?;
+        for item in text.split(',') {
+            let name = item
+                .rsplit_once(':')
+                .map(|(name, _)| name)
+                .unwrap_or(item)
+                .trim();
+            if !name.is_empty() {
+                *counts.entry(name.to_string()).or_default() += 1;
+            }
+        }
+    }
+    let mut loras: Vec<(String, u64)> = counts.into_iter().collect();
+    loras.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    Ok(loras.into_iter().map(|(name, _)| name).collect())
 }
 
 fn collect_column(conn: &Connection, column: &str) -> Result<Vec<String>> {
@@ -320,7 +727,7 @@ fn bind(values: &mut Vec<Value>, value: Value) -> String {
     format!("?{}", values.len())
 }
 
-fn build_fts_query(input: &str) -> (Option<String>, Option<String>) {
+fn build_fts_query(input: &str, loras: &[ListFilter]) -> (Option<String>, Option<String>) {
     let terms = parse_terms(input);
     let mut positive = Vec::new();
     let mut negative = Vec::new();
@@ -329,6 +736,16 @@ fn build_fts_query(input: &str) -> (Option<String>, Option<String>) {
             negative.push(term_expr(&term));
         } else {
             positive.push(term_expr(&term));
+        }
+    }
+    for filter in loras {
+        let Some(expression) = lora_expr(&filter.values) else {
+            continue;
+        };
+        if filter.exclude {
+            negative.push(expression);
+        } else {
+            positive.push(expression);
         }
     }
     let match_expr = if positive.is_empty() {
@@ -342,6 +759,31 @@ fn build_fts_query(input: &str) -> (Option<String>, Option<String>) {
         Some(negative.join(" OR "))
     };
     (match_expr, exclude_expr)
+}
+
+fn lora_expr(values: &[String]) -> Option<String> {
+    let mut expressions = Vec::new();
+    for value in values {
+        let tokens = prompt::search_tokens(value);
+        if tokens.is_empty() {
+            continue;
+        }
+        let terms = tokens
+            .iter()
+            .map(|token| format!("{}*", quote(token)))
+            .collect::<Vec<_>>();
+        let expression = if terms.len() == 1 {
+            terms[0].clone()
+        } else {
+            format!("({})", terms.join(" AND "))
+        };
+        expressions.push(expression);
+    }
+    if expressions.is_empty() {
+        None
+    } else {
+        Some(format!("loras : ({})", expressions.join(" OR ")))
+    }
 }
 
 fn parse_terms(input: &str) -> Vec<QueryTerm> {
@@ -434,41 +876,41 @@ mod tests {
 
     #[test]
     fn builds_and_query() {
-        let (positive, negative) = build_fts_query("red dress");
+        let (positive, negative) = build_fts_query("red dress", &[]);
         assert_eq!(positive.as_deref(), Some("\"red\" AND \"dress\""));
         assert!(negative.is_none());
     }
 
     #[test]
     fn builds_phrase_query() {
-        let (positive, _) = build_fts_query("\"red dress\"");
+        let (positive, _) = build_fts_query("\"red dress\"", &[]);
         assert_eq!(positive.as_deref(), Some("\"red dress\""));
     }
 
     #[test]
     fn builds_exclusion() {
-        let (positive, negative) = build_fts_query("red -blue");
+        let (positive, negative) = build_fts_query("red -blue", &[]);
         assert_eq!(positive.as_deref(), Some("\"red\""));
         assert_eq!(negative.as_deref(), Some("\"blue\""));
     }
 
     #[test]
     fn builds_only_exclusion() {
-        let (positive, negative) = build_fts_query("-blue");
+        let (positive, negative) = build_fts_query("-blue", &[]);
         assert!(positive.is_none());
         assert_eq!(negative.as_deref(), Some("\"blue\""));
     }
 
     #[test]
     fn ignores_punctuation_only() {
-        let (positive, negative) = build_fts_query("!!! ---");
+        let (positive, negative) = build_fts_query("!!! ---", &[]);
         assert!(positive.is_none());
         assert!(negative.is_none());
     }
 
     #[test]
     fn tokenizes_chinese_query() {
-        let (positive, _) = build_fts_query("一个女孩");
+        let (positive, _) = build_fts_query("一个女孩", &[]);
         let positive = positive.expect("positive query");
         assert!(positive.contains('"'));
         assert!(positive.contains("女孩"));

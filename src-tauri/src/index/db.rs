@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -75,6 +75,23 @@ const SCHEMA_V3: &str = r#"
 ALTER TABLE image ADD COLUMN metadata_source TEXT;
 "#;
 
+const SCHEMA_V4: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_image_format
+  ON image(format) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_image_parse_status
+  ON image(parse_status) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_image_steps
+  ON image(steps) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_image_cfg
+  ON image(cfg) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_image_seed
+  ON image(seed) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_image_width
+  ON image(width) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_image_height
+  ON image(height) WHERE deleted_at IS NULL;
+"#;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("打开数据库失败: {}", path.display()))?;
@@ -112,6 +129,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         }
         if version < 3 {
             conn.execute_batch(SCHEMA_V3)?;
+        }
+        if version < 4 {
+            conn.execute_batch(SCHEMA_V4)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

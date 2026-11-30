@@ -34,6 +34,9 @@ export type DeleteTarget =
 const emptyFilterOptions = (): FilterOptions => ({
   models: [],
   samplers: [],
+  loras: [],
+  formats: [],
+  parseStatuses: [],
   unrated: 0,
   starsExact: [0, 0, 0, 0, 0],
   starsMin: [0, 0, 0, 0, 0],
@@ -72,6 +75,20 @@ export const useLibraryStore = defineStore("library", () => {
   const unrated = ref(false);
   const sort = ref<SortKey>("relevance");
   const promptHash = ref<string | null>(null);
+  const loras = ref<string[]>([]);
+  const formats = ref<string[]>([]);
+  const parseStatuses = ref<string[]>([]);
+  const dateFrom = ref<string | null>(null);
+  const dateTo = ref<string | null>(null);
+  const widthMin = ref<number | null>(null);
+  const widthMax = ref<number | null>(null);
+  const heightMin = ref<number | null>(null);
+  const heightMax = ref<number | null>(null);
+  const stepsMin = ref<number | null>(null);
+  const stepsMax = ref<number | null>(null);
+  const cfgMin = ref<number | null>(null);
+  const cfgMax = ref<number | null>(null);
+  const searchWarnings = ref<string[]>([]);
   const viewMode = ref<LibraryViewMode>("grid");
   const filterOptions = ref<FilterOptions>(emptyFilterOptions());
 
@@ -83,7 +100,20 @@ export const useLibraryStore = defineStore("library", () => {
       Boolean(sampler.value) ||
       hasWorkflow.value ||
       rating.value !== null ||
-      unrated.value,
+      unrated.value ||
+      loras.value.length > 0 ||
+      formats.value.length > 0 ||
+      parseStatuses.value.length > 0 ||
+      dateFrom.value !== null ||
+      dateTo.value !== null ||
+      widthMin.value !== null ||
+      widthMax.value !== null ||
+      heightMin.value !== null ||
+      heightMax.value !== null ||
+      stepsMin.value !== null ||
+      stepsMax.value !== null ||
+      cfgMin.value !== null ||
+      cfgMax.value !== null,
   );
 
   const isSearching = computed(
@@ -150,6 +180,19 @@ export const useLibraryStore = defineStore("library", () => {
       minRating: ratingMode.value === "min" ? rating.value : null,
       unrated: unrated.value,
       promptHash: promptHash.value,
+      loras: [...loras.value],
+      formats: [...formats.value],
+      parseStatuses: [...parseStatuses.value],
+      dateFrom: dateFrom.value,
+      dateTo: dateTo.value,
+      widthMin: widthMin.value,
+      widthMax: widthMax.value,
+      heightMin: heightMin.value,
+      heightMax: heightMax.value,
+      stepsMin: stepsMin.value,
+      stepsMax: stepsMax.value,
+      cfgMin: cfgMin.value,
+      cfgMax: cfgMax.value,
       sort: sort.value,
       offset,
       limit,
@@ -167,6 +210,7 @@ export const useLibraryStore = defineStore("library", () => {
       );
       if (current !== generation.value) return;
       pages.set(pageIndex, page.items);
+      if (pageIndex === 0) searchWarnings.value = page.warnings;
       total.value = page.total;
       selection.setTotal(page.total);
       loaded.value = true;
@@ -206,6 +250,7 @@ export const useLibraryStore = defineStore("library", () => {
     directItem.value = null;
     error.value = null;
     contextMenu.value = null;
+    searchWarnings.value = [];
     selection.clear();
     selection.setTotal(0);
     useCompareStore().clear();
@@ -223,6 +268,7 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     ratingMode.value = "min";
     promptHash.value = null;
+    resetAdvancedFilters();
     viewMode.value = "grid";
     sort.value = "relevance";
     contextMenu.value = null;
@@ -311,6 +357,80 @@ export const useLibraryStore = defineStore("library", () => {
     void reset();
   }
 
+  function applyAdvancedFilterChange() {
+    viewMode.value = "grid";
+    void reset();
+  }
+
+  function setLoras(values: string[]) {
+    loras.value = [...values];
+    applyAdvancedFilterChange();
+  }
+
+  function setFormats(values: string[]) {
+    formats.value = [...values];
+    applyAdvancedFilterChange();
+  }
+
+  function setParseStatuses(values: string[]) {
+    parseStatuses.value = [...values];
+    applyAdvancedFilterChange();
+  }
+
+  function setDateFrom(value: string | null) {
+    dateFrom.value = value || null;
+    applyAdvancedFilterChange();
+  }
+
+  function setDateTo(value: string | null) {
+    dateTo.value = value || null;
+    applyAdvancedFilterChange();
+  }
+
+  function setWidthMin(value: number | null) {
+    widthMin.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setWidthMax(value: number | null) {
+    widthMax.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setHeightMin(value: number | null) {
+    heightMin.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setHeightMax(value: number | null) {
+    heightMax.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setStepsMin(value: number | null) {
+    stepsMin.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setStepsMax(value: number | null) {
+    stepsMax.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setCfgMin(value: number | null) {
+    cfgMin.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function setCfgMax(value: number | null) {
+    cfgMax.value = value;
+    applyAdvancedFilterChange();
+  }
+
+  function clearSearchWarnings() {
+    searchWarnings.value = [];
+  }
+
   function setSort(value: SortKey) {
     if (sort.value === value) return;
     sort.value = value;
@@ -347,12 +467,29 @@ export const useLibraryStore = defineStore("library", () => {
     void reset();
   }
 
+  function resetAdvancedFilters() {
+    loras.value = [];
+    formats.value = [];
+    parseStatuses.value = [];
+    dateFrom.value = null;
+    dateTo.value = null;
+    widthMin.value = null;
+    widthMax.value = null;
+    heightMin.value = null;
+    heightMax.value = null;
+    stepsMin.value = null;
+    stepsMax.value = null;
+    cfgMin.value = null;
+    cfgMax.value = null;
+  }
+
   function clearFilters() {
     model.value = null;
     sampler.value = null;
     hasWorkflow.value = false;
     rating.value = null;
     unrated.value = false;
+    resetAdvancedFilters();
     void reset();
   }
 
@@ -366,6 +503,7 @@ export const useLibraryStore = defineStore("library", () => {
     rating.value = null;
     unrated.value = false;
     promptHash.value = null;
+    resetAdvancedFilters();
     viewMode.value = "grid";
     void reset();
   }
@@ -383,6 +521,7 @@ export const useLibraryStore = defineStore("library", () => {
     rating.value = null;
     unrated.value = false;
     promptHash.value = null;
+    resetAdvancedFilters();
     viewMode.value = "groups";
     activeIndex.value = null;
     directItem.value = null;
@@ -399,6 +538,7 @@ export const useLibraryStore = defineStore("library", () => {
     rating.value = null;
     unrated.value = false;
     promptHash.value = hash;
+    resetAdvancedFilters();
     viewMode.value = "grid";
     await reset();
   }
@@ -694,6 +834,20 @@ export const useLibraryStore = defineStore("library", () => {
     unrated,
     sort,
     promptHash,
+    loras,
+    formats,
+    parseStatuses,
+    dateFrom,
+    dateTo,
+    widthMin,
+    widthMax,
+    heightMin,
+    heightMax,
+    stepsMin,
+    stepsMax,
+    cfgMin,
+    cfgMax,
+    searchWarnings,
     viewMode,
     filterOptions,
     hasFilters,
@@ -711,6 +865,20 @@ export const useLibraryStore = defineStore("library", () => {
     setModel,
     setSampler,
     setHasWorkflow,
+    setLoras,
+    setFormats,
+    setParseStatuses,
+    setDateFrom,
+    setDateTo,
+    setWidthMin,
+    setWidthMax,
+    setHeightMin,
+    setHeightMax,
+    setStepsMin,
+    setStepsMax,
+    setCfgMin,
+    setCfgMax,
+    clearSearchWarnings,
     setSort,
     setRatingMode,
     showUnrated,

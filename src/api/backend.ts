@@ -57,6 +57,7 @@ export interface ImageSummary {
 export interface ImagePage {
   items: ImageSummary[];
   total: number;
+  warnings: string[];
 }
 
 export type SortKey = "relevance" | "mtime" | "path" | "rating";
@@ -70,6 +71,19 @@ export interface SearchParams {
   minRating?: number | null;
   unrated?: boolean;
   promptHash?: string | null;
+  loras?: string[];
+  formats?: string[];
+  parseStatuses?: string[];
+  dateFrom?: string | null;
+  dateTo?: string | null;
+  widthMin?: number | null;
+  widthMax?: number | null;
+  heightMin?: number | null;
+  heightMax?: number | null;
+  stepsMin?: number | null;
+  stepsMax?: number | null;
+  cfgMin?: number | null;
+  cfgMax?: number | null;
   sort?: SortKey;
   offset?: number;
   limit?: number;
@@ -78,6 +92,9 @@ export interface SearchParams {
 export interface FilterOptions {
   models: string[];
   samplers: string[];
+  loras: string[];
+  formats: string[];
+  parseStatuses: string[];
   unrated: number;
   starsExact: number[];
   starsMin: number[];

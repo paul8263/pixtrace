@@ -4,7 +4,7 @@ use pixtrace_lib::index::groups::{self, GroupParams, GroupSort};
 use pixtrace_lib::index::query::{self, SearchParams, Sort};
 use pixtrace_lib::index::{db, writer};
 use pixtrace_lib::prompt;
-use pixtrace_lib::prompt::{Extracted, ParseStatus};
+use pixtrace_lib::prompt::{Extracted, Lora, ParseStatus};
 use pixtrace_lib::ratings;
 use rusqlite::{params, Connection};
 
@@ -524,4 +524,147 @@ fn lists_all_matching_ids_without_pagination() {
     )
     .unwrap();
     assert_eq!(euler.len(), 2);
+}
+
+fn field_setup() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = db::open(&dir.path().join("index.db")).unwrap();
+
+    let mut webp = sample_prompt("masterpiece, red dress", "lowres");
+    webp.model = Some("sdxl.safetensors".to_string());
+    webp.sampler = Some("euler".to_string());
+    webp.loras = vec![Lora {
+        name: "detail_tweaker.safetensors".to_string(),
+        weight: 0.7,
+    }];
+    webp.steps = Some(28);
+    webp.cfg = Some(7.0);
+    webp.seed = Some(123);
+    webp.width = Some(1024);
+    webp.height = Some(768);
+    let webp_id = make_image(
+        &mut conn,
+        "field-webp.webp",
+        1_700_000_000_000_000_000,
+        webp,
+        false,
+    );
+    conn.execute("UPDATE image SET format = 'webp' WHERE id = ?1", [webp_id])
+        .unwrap();
+
+    let mut png = sample_prompt("masterpiece, blue dress", "blurry");
+    png.model = Some("sd15.safetensors".to_string());
+    png.sampler = Some("dpmpp_2m".to_string());
+    png.steps = Some(12);
+    png.cfg = Some(5.0);
+    png.seed = Some(5);
+    png.width = Some(512);
+    png.height = Some(512);
+    make_image(
+        &mut conn,
+        "field-png.png",
+        1_600_000_000_000_000_000,
+        png,
+        true,
+    );
+
+    let mut error = Extracted {
+        status: ParseStatus::Error,
+        ..Default::default()
+    };
+    error.error = Some("损坏".to_string());
+    make_image(
+        &mut conn,
+        "field-error.png",
+        1_650_000_000_000_000_000,
+        error,
+        false,
+    );
+
+    (dir, conn)
+}
+
+fn field_paths(conn: &Connection, query_text: &str) -> Vec<String> {
+    query::search(
+        conn,
+        &SearchParams {
+            query: query_text.to_string(),
+            limit: 50,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .items
+    .into_iter()
+    .map(|item| item.rel_path)
+    .collect()
+}
+
+#[test]
+fn searches_by_fields_and_ranges() {
+    let (_dir, conn) = field_setup();
+
+    assert_eq!(field_paths(&conn, "model:sdxl"), vec!["field-webp.webp"]);
+    assert_eq!(field_paths(&conn, "sampler:euler"), vec!["field-webp.webp"]);
+    assert_eq!(field_paths(&conn, "lora:detail"), vec!["field-webp.webp"]);
+    assert_eq!(field_paths(&conn, "steps:>=20"), vec!["field-webp.webp"]);
+    assert_eq!(
+        field_paths(&conn, "cfg:5..8"),
+        vec!["field-png.png", "field-webp.webp"]
+    );
+    assert_eq!(field_paths(&conn, "seed:123"), vec!["field-webp.webp"]);
+    assert_eq!(field_paths(&conn, "format:webp"), vec!["field-webp.webp"]);
+    assert_eq!(
+        field_paths(&conn, "size:>=1024x768"),
+        vec!["field-webp.webp"]
+    );
+    assert_eq!(field_paths(&conn, "has:workflow"), vec!["field-png.png"]);
+    assert_eq!(field_paths(&conn, "has:lora"), vec!["field-webp.webp"]);
+    assert_eq!(field_paths(&conn, "has:error"), vec!["field-error.png"]);
+    assert_eq!(
+        field_paths(&conn, "date:2023-01-01..2023-12-31"),
+        vec!["field-webp.webp"]
+    );
+    assert_eq!(
+        field_paths(&conn, "-model:sdxl"),
+        vec!["field-error.png", "field-png.png"]
+    );
+    assert_eq!(
+        field_paths(&conn, "masterpiece steps:>=20"),
+        vec!["field-webp.webp"]
+    );
+}
+
+#[test]
+fn field_query_warnings_and_ids_are_consistent() {
+    let (_dir, conn) = field_setup();
+    let result = query::search(
+        &conn,
+        &SearchParams {
+            query: "steps:abc model:sdxl".to_string(),
+            limit: 50,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.items.is_empty());
+
+    let params = SearchParams {
+        query: "cfg:5..8".to_string(),
+        limit: 50,
+        ..Default::default()
+    };
+    let ids = query::list_ids(&conn, &params).unwrap();
+    let result = query::search(&conn, &params).unwrap();
+    let mut result_ids: Vec<i64> = result.items.iter().map(|item| item.id).collect();
+    result_ids.sort_unstable();
+    assert_eq!(ids, result_ids);
+
+    let options = query::filter_options(&conn).unwrap();
+    assert!(options
+        .loras
+        .iter()
+        .any(|name| name == "detail_tweaker.safetensors"));
+    assert!(options.formats.iter().any(|format| format == "webp"));
 }

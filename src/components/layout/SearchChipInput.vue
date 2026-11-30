@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { useLibraryStore } from "@/stores/library";
 import {
   chipKey,
   parseSingleTerm,
@@ -16,6 +17,14 @@ const props = withDefaults(
   { disabled: false },
 );
 
+const library = useLibraryStore();
+
+interface Suggestion {
+  insert: string;
+  label: string;
+  hint?: string;
+}
+
 const emit = defineEmits<{
   (event: "update:modelValue", value: string): void;
   (event: "search"): void;
@@ -31,14 +40,103 @@ const inputRef = ref<HTMLInputElement | null>(null);
 const editorRef = ref<HTMLInputElement | null>(null);
 const chipsRef = ref<HTMLDivElement | null>(null);
 
+const inputFocused = ref(false);
+const showSuggestions = ref(false);
+const suggestionIndex = ref(-1);
+let suppressSuggestion = false;
+
 const hasContent = computed(
   () => tokens.value.length > 0 || draft.value.length > 0,
 );
 const placeholder = computed(() =>
   tokens.value.length > 0
     ? "继续输入…"
-    : "搜索提示词，空格生成词块，-排除",
+    : "搜索提示词或字段，如 model:sdxl、steps:>=20",
 );
+
+const suggestions = computed<Suggestion[]>(() => {
+  if (props.disabled) return [];
+  const match = draft.value.match(/^\s*(-?)([a-zA-Z]+):(.*)$/);
+  if (!match) return [];
+  const exclude = match[1] === "-" ? "-" : "";
+  const field = match[2].toLowerCase();
+  const partial = match[3].trim().toLowerCase();
+
+  let values: string[] = [];
+  let hint = "";
+  switch (field) {
+    case "model":
+      values = library.filterOptions.models;
+      break;
+    case "sampler":
+      values = library.filterOptions.samplers;
+      break;
+    case "lora":
+      values = library.filterOptions.loras;
+      break;
+    case "format":
+      values = ["png", "jpg", "jpeg", "webp"];
+      break;
+    case "has":
+      values = ["workflow", "lora", "error"];
+      break;
+    case "steps":
+      values = [">=20", "20..30"];
+      hint = ">=N 或 N..M";
+      break;
+    case "cfg":
+      values = [">=5", "5..8"];
+      hint = ">=N 或 N..M";
+      break;
+    case "rating":
+      values = [">=4", "4..5"];
+      hint = "1–5 星";
+      break;
+    case "seed":
+      values = ["12345", "1000..2000"];
+      hint = "精确值或区间";
+      break;
+    case "date":
+      values = ["2026-01-01..2026-06-30"];
+      hint = "YYYY-MM-DD..YYYY-MM-DD";
+      break;
+    case "size":
+      values = [">=1024x1024", "512x*"];
+      hint = "宽x高，可用 *";
+      break;
+    default:
+      return [];
+  }
+
+  return values
+    .filter((value) => {
+      if (!partial) return true;
+      const lower = value.toLowerCase();
+      return lower !== partial && lower.includes(partial);
+    })
+    .slice(0, 8)
+    .map((value) => ({
+      insert: fieldInsert(exclude, field, value),
+      label: value,
+      hint,
+    }));
+});
+
+function fieldInsert(exclude: string, field: string, value: string): string {
+  const token = `${field}:${value}`;
+  return /\s/.test(token) ? `${exclude}"${token}"` : `${exclude}${token}`;
+}
+
+function applySuggestion(suggestion: Suggestion) {
+  suppressSuggestion = true;
+  draft.value = suggestion.insert;
+  showSuggestions.value = false;
+  suggestionIndex.value = -1;
+  void nextTick(() => {
+    suppressSuggestion = false;
+    inputRef.value?.focus();
+  });
+}
 
 function serialize(): string {
   return serializeQuery(tokens.value, draft.value);
@@ -98,9 +196,22 @@ function clearAll() {
   draft.value = "";
   editingIndex.value = null;
   editingText.value = "";
+  showSuggestions.value = false;
   emit("update:modelValue", "");
   emit("clear");
   void nextTick(() => inputRef.value?.focus());
+}
+
+function onInputFocus() {
+  inputFocused.value = true;
+  scrollToEnd();
+  suggestionIndex.value = suggestions.value.length > 0 ? 0 : -1;
+  showSuggestions.value = suggestions.value.length > 0;
+}
+
+function onInputBlur() {
+  inputFocused.value = false;
+  showSuggestions.value = false;
 }
 
 function isQuoteOpen(text: string): boolean {
@@ -176,6 +287,35 @@ function onEditorKeydown(event: KeyboardEvent) {
 
 function onMainKeydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value) return;
+  if (showSuggestions.value && suggestions.value.length > 0) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      suggestionIndex.value =
+        (suggestionIndex.value + 1) % suggestions.value.length;
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      suggestionIndex.value =
+        (suggestionIndex.value - 1 + suggestions.value.length) %
+        suggestions.value.length;
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      applySuggestion(
+        suggestions.value[
+          Math.max(0, Math.min(suggestionIndex.value, suggestions.value.length - 1))
+        ],
+      );
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      showSuggestions.value = false;
+      return;
+    }
+  }
   if (event.key === " ") {
     if (isQuoteOpen(draft.value)) return;
     event.preventDefault();
@@ -210,6 +350,7 @@ function onPaste(event: ClipboardEvent) {
   const combined = draft.value + text;
   for (const chip of parseTerms(combined)) addChip(chip);
   draft.value = "";
+  showSuggestions.value = false;
   emitQuery();
   scrollToEnd();
 }
@@ -228,6 +369,17 @@ function focus() {
 watch(draft, () => {
   emitQuery();
   scrollToEnd();
+  suggestionIndex.value = suggestions.value.length > 0 ? 0 : -1;
+  showSuggestions.value =
+    !suppressSuggestion &&
+    inputFocused.value &&
+    suggestions.value.length > 0;
+});
+
+watch(suggestions, (list) => {
+  suggestionIndex.value = list.length > 0 ? 0 : -1;
+  showSuggestions.value =
+    !suppressSuggestion && inputFocused.value && list.length > 0;
 });
 
 watch(
@@ -326,8 +478,26 @@ defineExpose({ focus });
         @paste="onPaste"
         @compositionstart="composing = true"
         @compositionend="composing = false"
-        @focus="scrollToEnd"
+        @focus="onInputFocus"
+        @blur="onInputBlur"
       />
+    </div>
+
+    <div v-if="showSuggestions" class="chip-suggestions">
+      <button
+        v-for="(suggestion, index) in suggestions"
+        :key="suggestion.insert"
+        class="chip-suggestion"
+        :class="{ active: index === suggestionIndex }"
+        type="button"
+        @mousedown.prevent="applySuggestion(suggestion)"
+        @mouseenter="suggestionIndex = index"
+      >
+        <span class="chip-suggestion-value">{{ suggestion.label }}</span>
+        <span v-if="suggestion.hint" class="chip-suggestion-hint">
+          {{ suggestion.hint }}
+        </span>
+      </button>
     </div>
 
     <button
