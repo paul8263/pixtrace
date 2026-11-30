@@ -196,6 +196,7 @@ export const useLibraryStore = defineStore("library", () => {
       stepsMax: stepsMax.value,
       cfgMin: cfgMin.value,
       cfgMax: cfgMax.value,
+      countTotal: offset === 0,
       sort: sort.value,
       offset,
       limit,
@@ -213,9 +214,11 @@ export const useLibraryStore = defineStore("library", () => {
       );
       if (current !== generation.value) return;
       pages.set(pageIndex, page.items);
-      if (pageIndex === 0) searchWarnings.value = page.warnings;
-      total.value = page.total;
-      selection.setTotal(page.total);
+      if (pageIndex === 0) {
+        searchWarnings.value = page.warnings;
+        total.value = page.total;
+        selection.setTotal(page.total);
+      }
       loaded.value = true;
     } catch (cause) {
       if (current === generation.value) {

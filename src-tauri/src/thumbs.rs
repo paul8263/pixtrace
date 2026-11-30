@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use filetime::FileTime;
 use image::codecs::webp::WebPEncoder;
-use image::{ExtendedColorType, ImageReader};
+use image::{ExtendedColorType, GenericImageView, ImageReader};
 use serde::Serialize;
 use walkdir::WalkDir;
 
@@ -67,7 +67,8 @@ pub fn ensure_thumb(
         .with_guessed_format()?
         .decode()
         .with_context(|| format!("解码图像失败: {}", source.display()))?;
-    let thumbnail = image.thumbnail(size, size).to_rgba8();
+    let has_alpha = image.color().has_alpha();
+    let thumbnail = image.thumbnail(size, size);
     let (width, height) = thumbnail.dimensions();
 
     if let Some(parent) = cache_path.parent() {
@@ -90,9 +91,17 @@ pub fn ensure_thumb(
             .with_context(|| format!("创建缩略图失败: {}", temp_path.display()))?;
         let mut writer = BufWriter::new(file);
         let encoder = WebPEncoder::new_lossless(&mut writer);
-        encoder
-            .encode(thumbnail.as_raw(), width, height, ExtendedColorType::Rgba8)
-            .context("编码 WebP 缩略图失败")?;
+        if has_alpha {
+            let rgba = thumbnail.to_rgba8();
+            encoder
+                .encode(rgba.as_raw(), width, height, ExtendedColorType::Rgba8)
+                .context("编码 WebP 缩略图失败")?;
+        } else {
+            let rgb = thumbnail.to_rgb8();
+            encoder
+                .encode(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+                .context("编码 WebP 缩略图失败")?;
+        }
         writer.flush()?;
     }
 
@@ -193,5 +202,15 @@ fn maybe_enforce_limit(root: &Path, limit_bytes: u64) {
 }
 
 fn touch(path: &Path) {
+    if let Ok(metadata) = fs::metadata(path) {
+        if let Ok(modified) = metadata.modified() {
+            if modified
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(3600))
+            {
+                return;
+            }
+        }
+    }
     let _ = filetime::set_file_mtime(path, FileTime::now());
 }

@@ -65,6 +65,8 @@ pub struct SearchParams {
     pub cfg_min: Option<f64>,
     #[serde(default)]
     pub cfg_max: Option<f64>,
+    #[serde(default = "default_count_total")]
+    pub count_total: bool,
     #[serde(default)]
     pub sort: Sort,
     #[serde(default)]
@@ -97,6 +99,7 @@ impl Default for SearchParams {
             steps_max: None,
             cfg_min: None,
             cfg_max: None,
+            count_total: true,
             sort: Sort::Relevance,
             offset: 0,
             limit: 200,
@@ -106,6 +109,10 @@ impl Default for SearchParams {
 
 fn default_limit() -> u32 {
     200
+}
+
+fn default_count_total() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -583,10 +590,14 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
         warnings,
     ) = build_query_parts(params);
 
-    let count_sql = format!("SELECT COUNT(*) {from} WHERE {where_sql}");
-    let total: i64 = conn.query_row(&count_sql, params_from_iter(values.iter()), |row| {
-        row.get(0)
-    })?;
+    let total: i64 = if params.count_total {
+        let count_sql = format!("SELECT COUNT(*) {from} WHERE {where_sql}");
+        conn.query_row(&count_sql, params_from_iter(values.iter()), |row| {
+            row.get(0)
+        })?
+    } else {
+        0
+    };
 
     let order_sql = match params.sort {
         Sort::Mtime => "i.mtime_ns DESC, i.rel_path ASC",

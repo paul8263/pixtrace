@@ -35,6 +35,7 @@ pub struct AppState {
     pub workspace: Mutex<Option<Workspace>>,
     pub indexer: Indexer,
     pub exporter: crate::export::Exporter,
+    pub rating_snapshot: ratings::RatingSnapshot,
     pub watcher: WorkspaceWatcher,
     pub rescan_lock: Mutex<()>,
 }
@@ -47,6 +48,7 @@ impl AppState {
             workspace: Mutex::new(None),
             indexer: Indexer::new(),
             exporter: crate::export::Exporter::new(),
+            rating_snapshot: ratings::RatingSnapshot::default(),
             watcher: WorkspaceWatcher::new(),
             rescan_lock: Mutex::new(()),
         }
@@ -366,7 +368,20 @@ pub async fn delete_images(
 }
 
 #[tauri::command]
-pub fn list_images(
+pub async fn list_images(
+    app: AppHandle,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<SearchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        list_images_impl(state, offset, limit)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn list_images_impl(
     state: State<'_, AppState>,
     offset: Option<u32>,
     limit: Option<u32>,
@@ -396,7 +411,16 @@ pub fn list_images(
 }
 
 #[tauri::command]
-pub fn search_images(
+pub async fn search_images(app: AppHandle, params: SearchParams) -> Result<SearchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        search_images_impl(state, params)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn search_images_impl(
     state: State<'_, AppState>,
     params: SearchParams,
 ) -> Result<SearchResult, String> {
@@ -421,7 +445,16 @@ pub fn search_images(
 }
 
 #[tauri::command]
-pub fn list_image_ids(
+pub async fn list_image_ids(app: AppHandle, params: SearchParams) -> Result<Vec<i64>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        list_image_ids_impl(state, params)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn list_image_ids_impl(
     state: State<'_, AppState>,
     params: SearchParams,
 ) -> Result<Vec<i64>, String> {
@@ -441,7 +474,16 @@ pub fn list_image_ids(
 }
 
 #[tauri::command]
-pub fn get_filter_options(state: State<'_, AppState>) -> Result<FilterOptions, String> {
+pub async fn get_filter_options(app: AppHandle) -> Result<FilterOptions, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        get_filter_options_impl(state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn get_filter_options_impl(state: State<'_, AppState>) -> Result<FilterOptions, String> {
     let workspace = state
         .workspace
         .lock()
@@ -453,7 +495,16 @@ pub fn get_filter_options(state: State<'_, AppState>) -> Result<FilterOptions, S
 }
 
 #[tauri::command]
-pub fn list_prompt_groups(
+pub async fn list_prompt_groups(app: AppHandle, params: GroupParams) -> Result<GroupPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        list_prompt_groups_impl(state, params)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn list_prompt_groups_impl(
     state: State<'_, AppState>,
     params: GroupParams,
 ) -> Result<GroupPage, String> {
@@ -471,39 +522,49 @@ pub fn list_prompt_groups(
 }
 
 #[tauri::command]
-pub fn set_rating(
-    state: State<'_, AppState>,
+pub async fn set_rating(
+    app: AppHandle,
     id: i64,
     stars: u8,
 ) -> Result<ratings::RatingResult, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-    let result = ratings::set(&workspace.db, id, stars).map_err(|error| error.to_string())?;
-    if let Err(error) = ratings::export(&workspace.db, &workspace.root) {
-        tracing::warn!(%error, "rating snapshot export failed");
-    }
-    Ok(result)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let workspace = state
+            .workspace
+            .lock()
+            .map_err(|_| "工作区状态锁已损坏".to_string())?;
+        let Some(workspace) = workspace.as_ref() else {
+            return Err("尚未打开工作目录".to_string());
+        };
+        let result = ratings::set(&workspace.db, id, stars).map_err(|error| error.to_string())?;
+        state
+            .rating_snapshot
+            .schedule(&workspace.root, &workspace.db_path);
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn clear_rating(state: State<'_, AppState>, id: i64) -> Result<ratings::RatingResult, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-    let result = ratings::clear(&workspace.db, id).map_err(|error| error.to_string())?;
-    if let Err(error) = ratings::export(&workspace.db, &workspace.root) {
-        tracing::warn!(%error, "rating snapshot export failed");
-    }
-    Ok(result)
+pub async fn clear_rating(app: AppHandle, id: i64) -> Result<ratings::RatingResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let workspace = state
+            .workspace
+            .lock()
+            .map_err(|_| "工作区状态锁已损坏".to_string())?;
+        let Some(workspace) = workspace.as_ref() else {
+            return Err("尚未打开工作目录".to_string());
+        };
+        let result = ratings::clear(&workspace.db, id).map_err(|error| error.to_string())?;
+        state
+            .rating_snapshot
+            .schedule(&workspace.root, &workspace.db_path);
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -838,6 +899,7 @@ fn open_workspace_impl(app: &AppHandle, path: PathBuf) -> anyhow::Result<Workspa
     }
 
     let state = app.state::<AppState>();
+    state.rating_snapshot.flush();
     state.watcher.stop();
     state.indexer.stop();
     let result = open_workspace_after_root(app, root);

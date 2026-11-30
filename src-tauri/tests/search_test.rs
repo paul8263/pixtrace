@@ -668,3 +668,20 @@ fn field_query_warnings_and_ids_are_consistent() {
         .any(|name| name == "detail_tweaker.safetensors"));
     assert!(options.formats.iter().any(|format| format == "webp"));
 }
+
+#[test]
+fn can_skip_total_count_for_followup_pages() {
+    let (_dir, conn) = setup();
+    let result = query::search(
+        &conn,
+        &SearchParams {
+            query: "masterpiece".to_string(),
+            count_total: false,
+            limit: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.total, 0);
+    assert_eq!(result.items.len(), 1);
+}

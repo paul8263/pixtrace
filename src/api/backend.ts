@@ -91,6 +91,7 @@ export interface SearchParams {
   stepsMax?: number | null;
   cfgMin?: number | null;
   cfgMax?: number | null;
+  countTotal?: boolean;
   sort?: SortKey;
   offset?: number;
   limit?: number;

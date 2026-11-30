@@ -1,11 +1,91 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use crate::index::db;
+
 const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Default)]
+pub struct RatingSnapshot {
+    pending: Arc<Mutex<Option<PendingSnapshot>>>,
+}
+
+#[derive(Debug)]
+struct PendingSnapshot {
+    root: PathBuf,
+    db_path: PathBuf,
+    generation: u64,
+}
+
+impl RatingSnapshot {
+    pub fn schedule(&self, root: &Path, db_path: &Path) {
+        let generation = {
+            let Ok(mut pending) = self.pending.lock() else {
+                return;
+            };
+            let generation = pending
+                .as_ref()
+                .map(|snapshot| snapshot.generation + 1)
+                .unwrap_or(1);
+            *pending = Some(PendingSnapshot {
+                root: root.to_path_buf(),
+                db_path: db_path.to_path_buf(),
+                generation,
+            });
+            generation
+        };
+
+        let shared = Arc::clone(&self.pending);
+        std::thread::spawn(move || {
+            std::thread::sleep(SNAPSHOT_DELAY);
+            let task = {
+                let Ok(mut pending) = shared.lock() else {
+                    return;
+                };
+                if pending
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.generation == generation)
+                {
+                    pending.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(task) = task {
+                write_pending(&task);
+            }
+        });
+    }
+
+    pub fn flush(&self) {
+        let task = {
+            let Ok(mut pending) = self.pending.lock() else {
+                return;
+            };
+            pending.take()
+        };
+        if let Some(task) = task {
+            write_pending(&task);
+        }
+    }
+}
+
+fn write_pending(task: &PendingSnapshot) {
+    match db::open(&task.db_path) {
+        Ok(conn) => {
+            if let Err(error) = export(&conn, &task.root) {
+                tracing::warn!(%error, "rating snapshot export failed");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "rating snapshot database open failed"),
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,4 +229,32 @@ fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flush_writes_pending_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db_path = root.join(".pixtrace").join("index.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = db::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO image_rating(rel_path, stars, updated_at) VALUES ('a.png', 5, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let snapshot = RatingSnapshot::default();
+        snapshot.schedule(root, &db_path);
+        snapshot.flush();
+
+        let text = std::fs::read_to_string(snapshot_path(root)).unwrap();
+        assert!(text.contains("a.png"));
+        assert!(text.contains("\"stars\": 5"));
+    }
 }
