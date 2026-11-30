@@ -36,6 +36,9 @@ pub fn run() {
         .manage(AppState::new(paths, settings))
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            commands::get_recent_workspaces,
+            commands::remove_recent_workspace,
+            commands::set_recent_workspace_pinned,
             commands::get_workspace_state,
             commands::open_workspace,
             commands::rescan_workspace,

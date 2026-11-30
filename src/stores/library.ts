@@ -17,6 +17,7 @@ import {
   type SortKey,
 } from "@/api/backend";
 import { addQueryTerm, type AddTermAction } from "@/utils/searchQuery";
+import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
 import { useCompareStore } from "./compare";
 import { useGroupsStore } from "./groups";
 import { useSelectionStore } from "./selection";
@@ -90,6 +91,7 @@ export const useLibraryStore = defineStore("library", () => {
   const cfgMax = ref<number | null>(null);
   const searchWarnings = ref<string[]>([]);
   const actionNotice = ref<string | null>(null);
+  const workspaceRoot = ref<string | null>(null);
   const viewMode = ref<LibraryViewMode>("grid");
   const filterOptions = ref<FilterOptions>(emptyFilterOptions());
 
@@ -241,6 +243,78 @@ export const useLibraryStore = defineStore("library", () => {
     return loadPage(Math.floor(index / PAGE_SIZE));
   }
 
+  function persistWorkspaceState() {
+    if (!workspaceRoot.value) return;
+    saveWorkspaceState(workspaceRoot.value, {
+      query: query.value,
+      sort: sort.value,
+      model: model.value,
+      sampler: sampler.value,
+      hasWorkflow: hasWorkflow.value,
+      rating: rating.value,
+      ratingMode: ratingMode.value,
+      unrated: unrated.value,
+      loras: [...loras.value],
+      formats: [...formats.value],
+      parseStatuses: [...parseStatuses.value],
+      dateFrom: dateFrom.value,
+      dateTo: dateTo.value,
+      widthMin: widthMin.value,
+      widthMax: widthMax.value,
+      heightMin: heightMin.value,
+      heightMax: heightMax.value,
+      stepsMin: stepsMin.value,
+      stepsMax: stepsMax.value,
+      cfgMin: cfgMin.value,
+      cfgMax: cfgMax.value,
+    });
+  }
+
+  function applyWorkspaceState(root: string) {
+    workspaceRoot.value = root;
+    const state = loadWorkspaceState(root);
+    if (typeof state.query === "string") query.value = state.query;
+    if (
+      state.sort === "relevance" ||
+      state.sort === "mtime" ||
+      state.sort === "path" ||
+      state.sort === "rating"
+    ) {
+      sort.value = state.sort;
+    }
+    model.value = typeof state.model === "string" ? state.model : null;
+    sampler.value = typeof state.sampler === "string" ? state.sampler : null;
+    hasWorkflow.value = state.hasWorkflow === true;
+    rating.value =
+      typeof state.rating === "number" && state.rating >= 1 && state.rating <= 5
+        ? state.rating
+        : null;
+    ratingMode.value = state.ratingMode === "exact" ? "exact" : "min";
+    unrated.value = state.unrated === true;
+    loras.value = Array.isArray(state.loras) ? [...state.loras] : [];
+    formats.value = Array.isArray(state.formats) ? [...state.formats] : [];
+    parseStatuses.value = Array.isArray(state.parseStatuses)
+      ? [...state.parseStatuses]
+      : [];
+    dateFrom.value =
+      typeof state.dateFrom === "string" ? state.dateFrom : null;
+    dateTo.value = typeof state.dateTo === "string" ? state.dateTo : null;
+    widthMin.value =
+      typeof state.widthMin === "number" ? state.widthMin : null;
+    widthMax.value =
+      typeof state.widthMax === "number" ? state.widthMax : null;
+    heightMin.value =
+      typeof state.heightMin === "number" ? state.heightMin : null;
+    heightMax.value =
+      typeof state.heightMax === "number" ? state.heightMax : null;
+    stepsMin.value =
+      typeof state.stepsMin === "number" ? state.stepsMin : null;
+    stepsMax.value =
+      typeof state.stepsMax === "number" ? state.stepsMax : null;
+    cfgMin.value = typeof state.cfgMin === "number" ? state.cfgMin : null;
+    cfgMax.value = typeof state.cfgMax === "number" ? state.cfgMax : null;
+  }
+
   async function reset() {
     searchPending.value = false;
     generation.value += 1;
@@ -255,10 +329,11 @@ export const useLibraryStore = defineStore("library", () => {
     selection.clear();
     selection.setTotal(0);
     useCompareStore().clear();
+    persistWorkspaceState();
     await loadPage(0);
   }
 
-  async function resetWorkspace() {
+  async function resetWorkspace(root: string | null = null) {
     cancelQueryTimer();
     query.value = "";
     searchPending.value = false;
@@ -276,6 +351,9 @@ export const useLibraryStore = defineStore("library", () => {
     deleteTarget.value = null;
     deleteError.value = null;
     deleteNotice.value = null;
+    actionNotice.value = null;
+    workspaceRoot.value = root;
+    if (root) applyWorkspaceState(root);
     await reset();
     await loadFilterOptions();
   }
@@ -310,6 +388,7 @@ export const useLibraryStore = defineStore("library", () => {
     query.value = value;
     searchPending.value = false;
     viewMode.value = "grid";
+    persistWorkspaceState();
     cancelQueryTimer();
     queryTimer = setTimeout(() => {
       queryTimer = null;

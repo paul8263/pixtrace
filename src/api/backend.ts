@@ -24,6 +24,13 @@ export interface WorkspaceInfo {
   warning: string | null;
 }
 
+export interface RecentWorkspace {
+  path: string;
+  lastOpened: number;
+  pinned: boolean;
+  exists: boolean;
+}
+
 export interface CacheStats {
   thumbCount: number;
   thumbBytes: number;
@@ -204,6 +211,15 @@ export interface IndexProgress {
 export type AssetKind = "prompt" | "workflow" | "raw";
 
 export const getAppInfo = () => invoke<AppInfo>("get_app_info");
+
+export const getRecentWorkspaces = () =>
+  invoke<RecentWorkspace[]>("get_recent_workspaces");
+
+export const removeRecentWorkspace = (path: string) =>
+  invoke<RecentWorkspace[]>("remove_recent_workspace", { path });
+
+export const setRecentWorkspacePinned = (path: string, pinned: boolean) =>
+  invoke<RecentWorkspace[]>("set_recent_workspace_pinned", { path, pinned });
 
 export const getWorkspaceState = () =>
   invoke<WorkspaceInfo | null>("get_workspace_state");

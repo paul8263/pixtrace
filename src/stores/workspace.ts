@@ -6,16 +6,20 @@ import {
   getAppInfo,
   getCacheStats,
   getIndexProgress,
+  getRecentWorkspaces,
   getWorkspaceState,
   openWorkspace as invokeOpenWorkspace,
   pickDirectory,
   rebuildIndex as invokeRebuildIndex,
+  removeRecentWorkspace,
   rescanWorkspace,
   setCacheLimit as invokeSetCacheLimit,
+  setRecentWorkspacePinned,
   setWatchEnabled as invokeSetWatchEnabled,
   type AppInfo,
   type CacheStats,
   type IndexProgress,
+  type RecentWorkspace,
   type WorkspaceInfo,
 } from "@/api/backend";
 import { useLibraryStore } from "./library";
@@ -32,6 +36,7 @@ const emptyProgress = (): IndexProgress => ({
 export const useWorkspaceStore = defineStore("workspace", () => {
   const appInfo = ref<AppInfo | null>(null);
   const workspace = ref<WorkspaceInfo | null>(null);
+  const recentWorkspaces = ref<RecentWorkspace[]>([]);
   const progress = ref<IndexProgress>(emptyProgress());
   const busy = ref(false);
   const error = ref<string | null>(null);
@@ -59,10 +64,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     initialized.value = true;
     try {
       appInfo.value = await getAppInfo();
+      recentWorkspaces.value = await getRecentWorkspaces();
       workspace.value = await getWorkspaceState();
       progress.value = await getIndexProgress();
       if (workspace.value) {
-        await useLibraryStore().resetWorkspace();
+        await useLibraryStore().resetWorkspace(workspace.value.root);
         useGroupsStore().reset();
       }
       await listen<IndexProgress>("scan:progress", (event) => {
@@ -88,8 +94,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     try {
       workspace.value = await invokeOpenWorkspace(path);
       progress.value = await getIndexProgress();
-      await useLibraryStore().resetWorkspace();
+      await useLibraryStore().resetWorkspace(workspace.value.root);
       useGroupsStore().reset();
+      recentWorkspaces.value = await getRecentWorkspaces();
       return true;
     } catch (cause) {
       error.value = String(cause);
@@ -207,9 +214,34 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     error.value = null;
   }
 
+  async function removeRecent(path: string) {
+    try {
+      recentWorkspaces.value = await removeRecentWorkspace(path);
+    } catch (cause) {
+      error.value = String(cause);
+    }
+  }
+
+  async function setRecentPinned(path: string, pinned: boolean) {
+    try {
+      recentWorkspaces.value = await setRecentWorkspacePinned(path, pinned);
+    } catch (cause) {
+      error.value = String(cause);
+    }
+  }
+
+  async function refreshRecent() {
+    try {
+      recentWorkspaces.value = await getRecentWorkspaces();
+    } catch {
+      // Keep the previous list when the backend is not ready yet.
+    }
+  }
+
   return {
     appInfo,
     workspace,
+    recentWorkspaces,
     progress,
     progressPercent,
     busy,
@@ -234,5 +266,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     updateWatchEnabled,
     rebuildIndex,
     clearError,
+    removeRecent,
+    setRecentPinned,
+    refreshRecent,
   };
 });

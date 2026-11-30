@@ -4,6 +4,7 @@ import type { ImageSummary } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import { useSelectionStore } from "@/stores/selection";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
 import ImageCard from "./ImageCard.vue";
 
 const DEFAULT_CARD_SIZE = 176;
@@ -23,6 +24,19 @@ const viewportWidth = ref(0);
 const viewportHeight = ref(0);
 const scrollTop = ref(0);
 const cardSize = ref(loadCardSize());
+
+watch(
+  () => workspace.workspace?.root,
+  (root) => {
+    if (!root) return;
+    const state = loadWorkspaceState(root);
+    cardSize.value =
+      typeof state.gridCardSize === "number"
+        ? clampCardSize(state.gridCardSize)
+        : DEFAULT_CARD_SIZE;
+  },
+  { immediate: true },
+);
 
 const base = computed(() => workspace.appInfo?.protocolBase ?? "");
 const rowHeight = computed(() => cardSize.value + GAP);
@@ -64,6 +78,7 @@ function persistCardSize(value: number) {
   } catch {
     // Size persistence is optional.
   }
+  saveWorkspaceState(workspace.workspace?.root, { gridCardSize: value });
 }
 
 function setCardSize(value: number) {

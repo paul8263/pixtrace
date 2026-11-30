@@ -1,0 +1,62 @@
+import type { SortKey } from "@/api/backend";
+
+export interface WorkspaceUiState {
+  query?: string;
+  sort?: SortKey;
+  model?: string | null;
+  sampler?: string | null;
+  hasWorkflow?: boolean;
+  rating?: number | null;
+  ratingMode?: "min" | "exact";
+  unrated?: boolean;
+  loras?: string[];
+  formats?: string[];
+  parseStatuses?: string[];
+  dateFrom?: string | null;
+  dateTo?: string | null;
+  widthMin?: number | null;
+  widthMax?: number | null;
+  heightMin?: number | null;
+  heightMax?: number | null;
+  stepsMin?: number | null;
+  stepsMax?: number | null;
+  cfgMin?: number | null;
+  cfgMax?: number | null;
+  sidebarWidth?: number;
+  detailPanelWidth?: number;
+  filmstripHeight?: number;
+  gridCardSize?: number;
+}
+
+const KEY_PREFIX = "pixtrace.workspaceState:";
+
+function key(root: string): string {
+  return `${KEY_PREFIX}${root}`;
+}
+
+export function loadWorkspaceState(
+  root: string | null | undefined,
+): WorkspaceUiState {
+  if (!root) return {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key(root)) ?? "{}");
+    return parsed && typeof parsed === "object"
+      ? (parsed as WorkspaceUiState)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveWorkspaceState(
+  root: string | null | undefined,
+  patch: Partial<WorkspaceUiState>,
+) {
+  if (!root) return;
+  try {
+    const current = loadWorkspaceState(root);
+    localStorage.setItem(key(root), JSON.stringify({ ...current, ...patch }));
+  } catch {
+    // Per-workspace UI state is optional.
+  }
+}

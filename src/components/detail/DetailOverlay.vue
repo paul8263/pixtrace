@@ -13,6 +13,7 @@ import RatingStars from "@/components/common/RatingStars.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { formatA1111 } from "@/utils/a1111";
+import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
 import Filmstrip from "./Filmstrip.vue";
 import MetadataPanel from "./MetadataPanel.vue";
 import ZoomPanViewer from "./ZoomPanViewer.vue";
@@ -74,6 +75,9 @@ function persistFilmstripHeight() {
   } catch {
     // Height persistence is optional.
   }
+  saveWorkspaceState(workspace.workspace?.root, {
+    filmstripHeight: filmstripHeight.value,
+  });
 }
 
 function loadPanelWidth() {
@@ -94,6 +98,9 @@ function persistPanelWidth() {
   } catch {
     // Width persistence is optional.
   }
+  saveWorkspaceState(workspace.workspace?.root, {
+    detailPanelWidth: panelWidth.value,
+  });
 }
 
 function startPanelResize(event: PointerEvent) {
@@ -133,6 +140,9 @@ function resetPanelWidth() {
   } catch {
     // Ignore storage failures.
   }
+  saveWorkspaceState(workspace.workspace?.root, {
+    detailPanelWidth: panelWidth.value,
+  });
 }
 
 function onPanelResizeKeydown(event: KeyboardEvent) {
@@ -192,6 +202,9 @@ function resetFilmstripHeight() {
   } catch {
     // Ignore storage failures.
   }
+  saveWorkspaceState(workspace.workspace?.root, {
+    filmstripHeight: filmstripHeight.value,
+  });
 }
 
 function onFilmstripResizeKeydown(event: KeyboardEvent) {
@@ -210,6 +223,23 @@ function onFilmstripResizeKeydown(event: KeyboardEvent) {
 }
 
 const item = computed(() => library.activeItem);
+
+watch(
+  () => workspace.workspace?.root,
+  (root) => {
+    if (!root) return;
+    const state = loadWorkspaceState(root);
+    panelWidth.value =
+      typeof state.detailPanelWidth === "number"
+        ? clampPanelWidth(state.detailPanelWidth)
+        : 360;
+    filmstripHeight.value =
+      typeof state.filmstripHeight === "number"
+        ? clampFilmstripHeight(state.filmstripHeight)
+        : FILMSTRIP_DEFAULT;
+  },
+  { immediate: true },
+);
 
 const imageSrc = computed(() => {
   if (!item.value || !workspace.appInfo) return "";

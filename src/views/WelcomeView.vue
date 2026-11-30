@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useRouter } from "vue-router";
 import ProtocolCheck from "@/components/common/ProtocolCheck.vue";
+import type { RecentWorkspace } from "@/api/backend";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 const store = useWorkspaceStore();
@@ -13,13 +14,19 @@ async function openDirectory() {
   }
 }
 
-async function openRecent() {
-  const recent = store.appInfo?.lastWorkspace;
-  if (!recent) return;
-  const opened = await store.openWorkspaceAt(recent);
+async function openRecent(item: RecentWorkspace) {
+  if (!item.exists) return;
+  const opened = await store.openWorkspaceAt(item.path);
   if (opened) {
     await router.push("/library");
   }
+}
+
+function openedLabel(seconds: number): string {
+  if (!seconds) return "尚未打开";
+  return new Date(seconds * 1000).toLocaleString("zh-CN", {
+    hour12: false,
+  });
 }
 </script>
 
@@ -40,22 +47,57 @@ async function openRecent() {
         >
           {{ store.busy ? "正在扫描…" : "打开工作目录" }}
         </button>
-        <button
-          v-if="store.appInfo?.lastWorkspace"
-          class="button ghost large"
-          :disabled="store.busy"
-          @click="openRecent"
-        >
-          打开最近目录
-        </button>
       </div>
-      <p
-        v-if="store.appInfo?.lastWorkspace"
-        class="recent-path"
-        :title="store.appInfo.lastWorkspace"
+
+      <div
+        v-if="store.recentWorkspaces.length"
+        class="recent-workspaces"
       >
-        最近：{{ store.appInfo.lastWorkspace }}
-      </p>
+        <div class="section-title">最近工作区</div>
+        <div class="recent-list">
+          <div
+            v-for="item in store.recentWorkspaces"
+            :key="item.path"
+            class="recent-item"
+            :class="{ missing: !item.exists, pinned: item.pinned }"
+          >
+            <button
+              class="recent-main"
+              type="button"
+              :disabled="store.busy || !item.exists"
+              :title="item.exists ? item.path : '路径不可用'"
+              @click="openRecent(item)"
+            >
+              <span class="recent-path">{{ item.path }}</span>
+              <span class="recent-meta">
+                {{
+                  item.exists
+                    ? openedLabel(item.lastOpened)
+                    : "路径不可用，可能已移动或离线"
+                }}
+              </span>
+            </button>
+            <button
+              class="recent-action"
+              type="button"
+              :title="item.pinned ? '取消固定' : '固定到最近列表'"
+              @click="store.setRecentPinned(item.path, !item.pinned)"
+            >
+              {{ item.pinned ? "★" : "☆" }}
+            </button>
+            <button
+              class="recent-action"
+              type="button"
+              title="从最近列表移除"
+              @click="store.removeRecent(item.path)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <p v-if="store.error" class="welcome-warning">{{ store.error }}</p>
       <p v-if="store.appInfo?.warning" class="welcome-warning">
         {{ store.appInfo.warning }}
       </p>

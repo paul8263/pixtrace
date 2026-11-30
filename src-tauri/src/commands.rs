@@ -80,6 +80,15 @@ pub struct WorkspaceInfo {
     pub warning: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentWorkspaceInfo {
+    pub path: String,
+    pub last_opened: i64,
+    pub pinned: bool,
+    pub exists: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageDetail {
@@ -154,6 +163,48 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppInfo {
         thumb_cache_limit_mb: settings.thumb_cache_limit_mb,
         watch_workspace: settings.watch_workspace,
     }
+}
+
+#[tauri::command]
+pub fn get_recent_workspaces(state: State<'_, AppState>) -> Vec<RecentWorkspaceInfo> {
+    let settings = state.settings.lock().expect("settings lock");
+    recent_infos(&settings)
+}
+
+#[tauri::command]
+pub fn remove_recent_workspace(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<RecentWorkspaceInfo>, String> {
+    let mut settings = state.settings.lock().expect("settings lock");
+    settings.remove_recent(&path);
+    settings::save(&state.paths.settings_file, &settings).map_err(|error| error.to_string())?;
+    Ok(recent_infos(&settings))
+}
+
+#[tauri::command]
+pub fn set_recent_workspace_pinned(
+    state: State<'_, AppState>,
+    path: String,
+    pinned: bool,
+) -> Result<Vec<RecentWorkspaceInfo>, String> {
+    let mut settings = state.settings.lock().expect("settings lock");
+    settings.set_pinned(&path, pinned);
+    settings::save(&state.paths.settings_file, &settings).map_err(|error| error.to_string())?;
+    Ok(recent_infos(&settings))
+}
+
+fn recent_infos(settings: &Settings) -> Vec<RecentWorkspaceInfo> {
+    settings
+        .recent_sorted()
+        .into_iter()
+        .map(|entry| RecentWorkspaceInfo {
+            exists: Path::new(&entry.path).is_dir(),
+            path: entry.path,
+            last_opened: entry.last_opened,
+            pinned: entry.pinned,
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -862,7 +913,7 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
 
     {
         let mut settings = state.settings.lock().expect("settings lock");
-        settings.last_workspace = Some(info.root.clone());
+        settings.remember_workspace(&info.root, now);
         let _ = settings::save(&state.paths.settings_file, &settings);
     }
     let watch_enabled = state

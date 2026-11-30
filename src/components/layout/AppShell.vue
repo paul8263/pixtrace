@@ -7,6 +7,7 @@ import StatusBar from "./StatusBar.vue";
 import SettingsOverlay from "./SettingsOverlay.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
 
 const SIDEBAR_MIN = 160;
 const SIDEBAR_MAX = 480;
@@ -51,6 +52,9 @@ function persistSidebarWidth() {
   } catch {
     // Width persistence is optional.
   }
+  saveWorkspaceState(store.workspace?.root, {
+    sidebarWidth: sidebarWidth.value,
+  });
 }
 
 function startSidebarResize(event: PointerEvent) {
@@ -90,6 +94,9 @@ function resetSidebarWidth() {
   } catch {
     // Ignore storage failures.
   }
+  saveWorkspaceState(store.workspace?.root, {
+    sidebarWidth: sidebarWidth.value,
+  });
 }
 
 function onSidebarResizeKeydown(event: KeyboardEvent) {
@@ -112,6 +119,19 @@ function onWindowResize() {
 watch(warning, () => {
   dismissedWarning.value = null;
 });
+
+watch(
+  () => store.workspace?.root,
+  (root) => {
+    if (!root) return;
+    const state = loadWorkspaceState(root);
+    sidebarWidth.value =
+      typeof state.sidebarWidth === "number"
+        ? clampSidebarWidth(state.sidebarWidth)
+        : defaultSidebarWidth();
+  },
+  { immediate: true },
+);
 
 onMounted(() => {
   void store.init();
