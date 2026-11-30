@@ -1473,6 +1473,50 @@ body.detail-panel-resizing {
   color: var(--danger);
 }
 
+.parameter-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.parameter-token {
+  padding: 1px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.parameter-token:hover,
+.parameter-token:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  outline: none;
+}
+
+.parameter-token.included {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.parameter-token.excluded {
+  background: rgba(255, 107, 107, 0.12);
+  color: var(--danger);
+}
+
+.parameter-token.excluded:hover,
+.parameter-token.excluded:focus-visible {
+  background: rgba(255, 107, 107, 0.2);
+  text-decoration-color: var(--danger);
+}
+
+.parameter-panel .prompt-notice {
+  margin: 10px 0 0;
+}
+
 .parse-note {
   margin-top: 14px;
   padding: 10px;
