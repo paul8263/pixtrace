@@ -40,7 +40,9 @@ export const useOrganizeStore = defineStore("organize", () => {
   const tagManagerOpen = ref(false);
   const tagPickerIds = ref<number[] | null>(null);
   const albumPickerIds = ref<number[] | null>(null);
+  const albumEditor = ref<{ id: number | null; name: string } | null>(null);
   const savedQueryOpen = ref(false);
+  const savedQueryEditId = ref<number | null>(null);
 
   const tags = computed(() => overview.value.tags);
   const albums = computed(() => overview.value.albums);
@@ -91,7 +93,9 @@ export const useOrganizeStore = defineStore("organize", () => {
     tagManagerOpen.value = false;
     tagPickerIds.value = null;
     albumPickerIds.value = null;
+    albumEditor.value = null;
     savedQueryOpen.value = false;
+    savedQueryEditId.value = null;
   }
 
   function clearError() {
@@ -218,12 +222,31 @@ export const useOrganizeStore = defineStore("organize", () => {
     albumPickerIds.value = null;
   }
 
+  function openAlbumCreate() {
+    albumEditor.value = { id: null, name: "" };
+  }
+
+  function openAlbumEdit(id: number, name: string) {
+    albumEditor.value = { id, name };
+  }
+
+  function closeAlbumEditor() {
+    albumEditor.value = null;
+  }
+
   function openSavedQuery() {
+    savedQueryEditId.value = null;
+    savedQueryOpen.value = true;
+  }
+
+  function editSavedQuery(id: number) {
+    savedQueryEditId.value = id;
     savedQueryOpen.value = true;
   }
 
   function closeSavedQuery() {
     savedQueryOpen.value = false;
+    savedQueryEditId.value = null;
   }
 
   function tagById(id: number): TagInfo | undefined {
@@ -244,7 +267,9 @@ export const useOrganizeStore = defineStore("organize", () => {
     tagManagerOpen,
     tagPickerIds,
     albumPickerIds,
+    albumEditor,
     savedQueryOpen,
+    savedQueryEditId,
     init,
     refresh,
     reset,
@@ -269,7 +294,11 @@ export const useOrganizeStore = defineStore("organize", () => {
     closeTagPicker,
     openAlbumPicker,
     closeAlbumPicker,
+    openAlbumCreate,
+    openAlbumEdit,
+    closeAlbumEditor,
     openSavedQuery,
+    editSavedQuery,
     closeSavedQuery,
     tagById,
   };

@@ -110,15 +110,11 @@ function historyLabel(params: SearchParams): string {
 }
 
 function newAlbum() {
-  const name = window.prompt("新相册名称");
-  if (name?.trim()) void organize.createAlbum(name.trim());
+  organize.openAlbumCreate();
 }
 
 function renameAlbum(id: number, name: string) {
-  const next = window.prompt("相册名称", name);
-  if (next?.trim() && next.trim() !== name) {
-    void organize.updateAlbum(id, next.trim());
-  }
+  organize.openAlbumEdit(id, name);
 }
 
 function removeAlbum(id: number, name: string) {
@@ -135,17 +131,8 @@ function removeSavedQuery(id: number, name: string) {
   void organize.deleteSavedQuery(id);
 }
 
-function renameSavedQuery(id: number, name: string) {
-  const next = window.prompt("保存的搜索名称", name);
-  if (!next?.trim() || next.trim() === name) return;
-  const query = organize.savedQueries.find((item) => item.id === id);
-  if (!query) return;
-  void organize.updateSavedQuery(
-    id,
-    next.trim(),
-    query.params,
-    query.pinned,
-  );
+function renameSavedQuery(id: number) {
+  organize.editSavedQuery(id);
 }
 
 function saveCurrentSearch() {
@@ -315,7 +302,7 @@ function dateValue(event: Event): string | null {
           <button
             class="sidebar-mini"
             type="button"
-            title="重命名相册"
+            title="修改相册"
             @click.stop="renameAlbum(album.id, album.name)"
           >
             ✎
@@ -410,8 +397,8 @@ function dateValue(event: Event): string | null {
           <button
             class="sidebar-mini"
             type="button"
-            title="重命名"
-            @click.stop="renameSavedQuery(query.id, query.name)"
+            title="修改"
+            @click.stop="renameSavedQuery(query.id)"
           >
             ✎
           </button>
@@ -447,8 +434,8 @@ function dateValue(event: Event): string | null {
           <button
             class="sidebar-mini"
             type="button"
-            title="重命名"
-            @click.stop="renameSavedQuery(query.id, query.name)"
+            title="修改"
+            @click.stop="renameSavedQuery(query.id)"
           >
             ✎
           </button>
