@@ -377,8 +377,8 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
             break;
         }
         let path = root.join(&rel_path);
-        match hash_file(&path) {
-            Ok(content_hash) => {
+        match hash_file(&path, &cancel) {
+            Ok(Some(content_hash)) => {
                 let dhash = match compute_dhash(&path) {
                     Ok(hash) => Some(hash as i64),
                     Err(error) => {
@@ -387,6 +387,10 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
                     }
                 };
                 batch.push((rel_path, content_hash, dhash, mtime_ns, file_size));
+            }
+            Ok(None) => {
+                canceled = true;
+                break;
             }
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "fingerprint failed");
@@ -499,18 +503,21 @@ fn set_progress(app: &AppHandle, state: &AppState, progress: FingerprintProgress
     }
 }
 
-fn hash_file(path: &Path) -> Result<String> {
+fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<Option<String>> {
     let mut file = File::open(path).with_context(|| format!("打开文件失败: {}", path.display()))?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0u8; HASH_CHUNK];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher.finalize().to_hex().to_string())
+    Ok(Some(hasher.finalize().to_hex().to_string()))
 }
 
 fn compute_dhash(path: &Path) -> Result<u64> {

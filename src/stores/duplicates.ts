@@ -142,14 +142,8 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
     try {
       const started = await startFingerprintScan(force);
       if (!started) return;
-      progress.value = {
-        running: true,
-        phase: force ? "重新计算全部指纹" : "检查指纹",
-        total: 0,
-        done: 0,
-        failed: 0,
-        canceled: false,
-      };
+      const current = await getFingerprintProgress().catch(() => null);
+      if (current?.running) progress.value = current;
     } catch (cause) {
       error.value = String(cause);
     }
