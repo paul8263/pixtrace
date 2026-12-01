@@ -158,13 +158,11 @@ function schedulePromptSuggestions() {
     try {
       const words = await suggestPromptTerms(prefix, 8);
       if (epoch !== promptSuggestionEpoch) return;
-      promptSuggestions.value = words
-        .filter((word) => word.term.toLowerCase() !== prefix.toLowerCase())
-        .map((word) => ({
-          insert: exclude ? `-${word.term}` : word.term,
-          label: word.term,
-          hint: `${word.count} 张`,
-        }));
+      promptSuggestions.value = words.map((word) => ({
+        insert: exclude ? `-${word.term}` : word.term,
+        label: word.term,
+        hint: `${word.count} 张`,
+      }));
     } catch {
       if (epoch === promptSuggestionEpoch) {
         promptSuggestions.value = [];
@@ -255,6 +253,8 @@ function clearAll() {
 
 function onInputFocus() {
   inputFocused.value = true;
+  suppressSuggestion = false;
+  schedulePromptSuggestions();
   scrollToEnd();
   suggestionIndex.value = suggestions.value.length > 0 ? 0 : -1;
   showSuggestions.value = suggestions.value.length > 0;
