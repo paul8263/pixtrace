@@ -333,6 +333,13 @@ function onEditorKeydown(event: KeyboardEvent) {
   } else if (event.key === "Escape") {
     event.preventDefault();
     cancelEditing();
+  } else if (
+    event.key === "Backspace" &&
+    editingText.value === "" &&
+    editingIndex.value !== null
+  ) {
+    event.preventDefault();
+    removeToken(editingIndex.value);
   }
 }
 
@@ -380,12 +387,16 @@ function onMainKeydown(event: KeyboardEvent) {
     return;
   }
   if (
-    event.key === "Backspace" &&
+    (event.key === "Backspace" || event.key === "Delete") &&
     draft.value === "" &&
     tokens.value.length > 0
   ) {
     event.preventDefault();
-    startEditing(tokens.value.length - 1);
+    if (event.shiftKey) {
+      startEditing(tokens.value.length - 1);
+    } else {
+      removeToken(tokens.value.length - 1);
+    }
     return;
   }
   if (event.key === "Escape") {
