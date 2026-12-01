@@ -13,8 +13,10 @@ import {
   type ImageDetail,
   type ImageSummary,
   type IndexProgress,
+  type SavedQueryInfo,
   type SearchParams,
   type SortKey,
+  type TagMode,
 } from "@/api/backend";
 import { addQueryTerm, type AddTermAction } from "@/utils/searchQuery";
 import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
@@ -25,6 +27,8 @@ import { useSelectionStore } from "./selection";
 
 const PAGE_SIZE = 200;
 const QUERY_DELAY = 280;
+const HISTORY_LIMIT = 20;
+const HISTORY_KEY_PREFIX = "pixtrace.searchHistory:";
 
 export type RatingMode = "min" | "exact";
 export type LibraryViewMode = "grid" | "groups" | "wordcloud";
@@ -89,6 +93,12 @@ export const useLibraryStore = defineStore("library", () => {
   const stepsMax = ref<number | null>(null);
   const cfgMin = ref<number | null>(null);
   const cfgMax = ref<number | null>(null);
+  const tagIds = ref<number[]>([]);
+  const tagMode = ref<TagMode>("any");
+  const favoriteOnly = ref(false);
+  const albumId = ref<number | null>(null);
+  const activeSavedQueryId = ref<number | null>(null);
+  const searchHistory = ref<SearchParams[]>([]);
   const searchWarnings = ref<string[]>([]);
   const actionNotice = ref<string | null>(null);
   const workspaceRoot = ref<string | null>(null);
@@ -96,6 +106,143 @@ export const useLibraryStore = defineStore("library", () => {
   const filterOptions = ref<FilterOptions>(emptyFilterOptions());
 
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function loadSearchHistory(root: string | null): SearchParams[] {
+    if (!root) return [];
+    try {
+      const parsed = JSON.parse(
+        localStorage.getItem(`${HISTORY_KEY_PREFIX}${root}`) ?? "[]",
+      );
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (entry): entry is SearchParams =>
+              Boolean(entry) && typeof entry === "object",
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function persistSearchHistory() {
+    if (!workspaceRoot.value) return;
+    try {
+      localStorage.setItem(
+        `${HISTORY_KEY_PREFIX}${workspaceRoot.value}`,
+        JSON.stringify(searchHistory.value),
+      );
+    } catch {
+      // Search history is optional.
+    }
+  }
+
+  function currentSearchSnapshot(): SearchParams {
+    return {
+      query: query.value,
+      model: model.value,
+      sampler: sampler.value,
+      hasWorkflow: hasWorkflow.value,
+      rating: ratingMode.value === "exact" ? rating.value : null,
+      minRating: ratingMode.value === "min" ? rating.value : null,
+      unrated: unrated.value,
+      promptHash: promptHash.value,
+      loras: [...loras.value],
+      formats: [...formats.value],
+      parseStatuses: [...parseStatuses.value],
+      dateFrom: dateFrom.value,
+      dateTo: dateTo.value,
+      widthMin: widthMin.value,
+      widthMax: widthMax.value,
+      heightMin: heightMin.value,
+      heightMax: heightMax.value,
+      stepsMin: stepsMin.value,
+      stepsMax: stepsMax.value,
+      cfgMin: cfgMin.value,
+      cfgMax: cfgMax.value,
+      tagIds: [...tagIds.value],
+      tagMode: tagMode.value,
+      favorite: favoriteOnly.value,
+      albumId: albumId.value,
+      sort: sort.value,
+    };
+  }
+
+  function recordSearchHistory() {
+    if (!workspaceRoot.value) return;
+    if (!query.value.trim() && !hasFilters.value) return;
+    const snapshot = currentSearchSnapshot();
+    const key = JSON.stringify(snapshot);
+    searchHistory.value = [
+      snapshot,
+      ...searchHistory.value.filter(
+        (entry) => JSON.stringify(entry) !== key,
+      ),
+    ].slice(0, HISTORY_LIMIT);
+    persistSearchHistory();
+  }
+
+  function hydrateSearchParams(params: SearchParams, savedQueryId: number | null) {
+    cancelQueryTimer();
+    searchPending.value = false;
+    query.value = params.query ?? "";
+    model.value = params.model ?? null;
+    sampler.value = params.sampler ?? null;
+    hasWorkflow.value = params.hasWorkflow === true;
+    rating.value =
+      typeof params.rating === "number"
+        ? params.rating
+        : typeof params.minRating === "number"
+          ? params.minRating
+          : null;
+    ratingMode.value =
+      typeof params.rating === "number" ? "exact" : "min";
+    unrated.value = params.unrated === true;
+    promptHash.value = params.promptHash ?? null;
+    loras.value = Array.isArray(params.loras) ? [...params.loras] : [];
+    formats.value = Array.isArray(params.formats) ? [...params.formats] : [];
+    parseStatuses.value = Array.isArray(params.parseStatuses)
+      ? [...params.parseStatuses]
+      : [];
+    dateFrom.value = params.dateFrom ?? null;
+    dateTo.value = params.dateTo ?? null;
+    widthMin.value = params.widthMin ?? null;
+    widthMax.value = params.widthMax ?? null;
+    heightMin.value = params.heightMin ?? null;
+    heightMax.value = params.heightMax ?? null;
+    stepsMin.value = params.stepsMin ?? null;
+    stepsMax.value = params.stepsMax ?? null;
+    cfgMin.value = params.cfgMin ?? null;
+    cfgMax.value = params.cfgMax ?? null;
+    tagIds.value = Array.isArray(params.tagIds) ? [...params.tagIds] : [];
+    tagMode.value = params.tagMode === "all" ? "all" : "any";
+    favoriteOnly.value = params.favorite === true;
+    albumId.value = typeof params.albumId === "number" ? params.albumId : null;
+    activeSavedQueryId.value = savedQueryId;
+    if (
+      params.sort === "relevance" ||
+      params.sort === "mtime" ||
+      params.sort === "path" ||
+      params.sort === "rating"
+    ) {
+      sort.value = params.sort;
+    }
+    viewMode.value = "grid";
+    persistWorkspaceState();
+    void reset();
+  }
+
+  function applySavedQuery(saved: SavedQueryInfo) {
+    hydrateSearchParams(saved.params ?? {}, saved.id);
+  }
+
+  function applySearchHistoryEntry(params: SearchParams) {
+    hydrateSearchParams(params, null);
+  }
+
+  function clearSearchHistory() {
+    searchHistory.value = [];
+    persistSearchHistory();
+  }
 
   const hasFilters = computed(
     () =>
@@ -116,7 +263,10 @@ export const useLibraryStore = defineStore("library", () => {
       stepsMin.value !== null ||
       stepsMax.value !== null ||
       cfgMin.value !== null ||
-      cfgMax.value !== null,
+      cfgMax.value !== null ||
+      tagIds.value.length > 0 ||
+      favoriteOnly.value ||
+      albumId.value !== null,
   );
 
   const isSearching = computed(
@@ -196,6 +346,10 @@ export const useLibraryStore = defineStore("library", () => {
       stepsMax: stepsMax.value,
       cfgMin: cfgMin.value,
       cfgMax: cfgMax.value,
+      tagIds: [...tagIds.value],
+      tagMode: tagMode.value,
+      favorite: favoriteOnly.value,
+      albumId: albumId.value,
       countTotal: offset === 0,
       sort: sort.value,
       offset,
@@ -270,6 +424,11 @@ export const useLibraryStore = defineStore("library", () => {
       stepsMax: stepsMax.value,
       cfgMin: cfgMin.value,
       cfgMax: cfgMax.value,
+      tagIds: [...tagIds.value],
+      tagMode: tagMode.value,
+      favoriteOnly: favoriteOnly.value,
+      albumId: albumId.value,
+      activeSavedQueryId: activeSavedQueryId.value,
     });
   }
 
@@ -316,6 +475,18 @@ export const useLibraryStore = defineStore("library", () => {
       typeof state.stepsMax === "number" ? state.stepsMax : null;
     cfgMin.value = typeof state.cfgMin === "number" ? state.cfgMin : null;
     cfgMax.value = typeof state.cfgMax === "number" ? state.cfgMax : null;
+    tagIds.value = Array.isArray(state.tagIds)
+      ? state.tagIds.filter((id): id is number => Number.isFinite(id))
+      : [];
+    tagMode.value = state.tagMode === "all" ? "all" : "any";
+    favoriteOnly.value = state.favoriteOnly === true;
+    albumId.value =
+      typeof state.albumId === "number" ? state.albumId : null;
+    activeSavedQueryId.value =
+      typeof state.activeSavedQueryId === "number"
+        ? state.activeSavedQueryId
+        : null;
+    searchHistory.value = loadSearchHistory(root);
   }
 
   async function reset() {
@@ -347,6 +518,12 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     ratingMode.value = "min";
     promptHash.value = null;
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
+    searchHistory.value = [];
     resetAdvancedFilters();
     viewMode.value = "grid";
     sort.value = "relevance";
@@ -389,6 +566,7 @@ export const useLibraryStore = defineStore("library", () => {
   function setQuery(value: string) {
     if (query.value === value) return;
     query.value = value;
+    activeSavedQueryId.value = null;
     searchPending.value = false;
     if (viewMode.value === "wordcloud") {
       cancelQueryTimer();
@@ -410,6 +588,7 @@ export const useLibraryStore = defineStore("library", () => {
       return result.action;
     }
     query.value = result.query;
+    activeSavedQueryId.value = null;
     cancelQueryTimer();
     searchPending.value = true;
     return result.action;
@@ -418,6 +597,7 @@ export const useLibraryStore = defineStore("library", () => {
   function applyQuery() {
     cancelQueryTimer();
     searchPending.value = false;
+    recordSearchHistory();
     viewMode.value = "grid";
     void reset();
   }
@@ -426,6 +606,7 @@ export const useLibraryStore = defineStore("library", () => {
     const next = value || null;
     if (model.value === next) return;
     model.value = next;
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     void reset();
   }
@@ -434,6 +615,7 @@ export const useLibraryStore = defineStore("library", () => {
     const next = value || null;
     if (sampler.value === next) return;
     sampler.value = next;
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     void reset();
   }
@@ -441,11 +623,59 @@ export const useLibraryStore = defineStore("library", () => {
   function setHasWorkflow(value: boolean) {
     if (hasWorkflow.value === value) return;
     hasWorkflow.value = value;
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     void reset();
   }
 
   function applyAdvancedFilterChange() {
+    activeSavedQueryId.value = null;
+    viewMode.value = "grid";
+    void reset();
+  }
+
+  function toggleTagFilter(id: number) {
+    const next = tagIds.value.includes(id)
+      ? tagIds.value.filter((item) => item !== id)
+      : [...tagIds.value, id];
+    setTagFilter(next, tagMode.value);
+  }
+
+  function setTagFilter(values: number[], mode: TagMode = tagMode.value) {
+    tagIds.value = [...new Set(values)];
+    tagMode.value = mode === "all" ? "all" : "any";
+    activeSavedQueryId.value = null;
+    viewMode.value = "grid";
+    void reset();
+  }
+
+  function setTagMode(value: TagMode) {
+    if (tagMode.value === value) return;
+    tagMode.value = value === "all" ? "all" : "any";
+    if (tagIds.value.length > 0) {
+      activeSavedQueryId.value = null;
+      viewMode.value = "grid";
+      void reset();
+    }
+  }
+
+  function showFavorite() {
+    cancelQueryTimer();
+    favoriteOnly.value = true;
+    albumId.value = null;
+    promptHash.value = null;
+    activeSavedQueryId.value = null;
+    viewMode.value = "grid";
+    void reset();
+  }
+
+  function setAlbumFilter(id: number | null) {
+    albumId.value = id;
+    if (id !== null) {
+      favoriteOnly.value = false;
+      promptHash.value = null;
+    }
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     void reset();
   }
@@ -530,6 +760,7 @@ export const useLibraryStore = defineStore("library", () => {
   function setSort(value: SortKey) {
     if (sort.value === value) return;
     sort.value = value;
+    activeSavedQueryId.value = null;
     void reset();
   }
 
@@ -545,6 +776,7 @@ export const useLibraryStore = defineStore("library", () => {
     const wasGroups = viewMode.value === "groups";
     unrated.value = true;
     rating.value = null;
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     if (wasGroups) {
       promptHash.value = null;
@@ -556,6 +788,7 @@ export const useLibraryStore = defineStore("library", () => {
     const wasGroups = viewMode.value === "groups";
     rating.value = stars;
     unrated.value = false;
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     if (wasGroups) {
       promptHash.value = null;
@@ -586,6 +819,11 @@ export const useLibraryStore = defineStore("library", () => {
     rating.value = null;
     unrated.value = false;
     resetAdvancedFilters();
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
     void reset();
   }
 
@@ -600,6 +838,11 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     promptHash.value = null;
     resetAdvancedFilters();
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
     if (navigate || viewMode.value !== "wordcloud") {
       viewMode.value = "grid";
     }
@@ -620,6 +863,11 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     promptHash.value = null;
     resetAdvancedFilters();
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
     viewMode.value = "groups";
     activeIndex.value = null;
     directItem.value = null;
@@ -648,6 +896,11 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     promptHash.value = hash;
     resetAdvancedFilters();
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
     viewMode.value = "grid";
     await reset();
   }
@@ -960,6 +1213,12 @@ export const useLibraryStore = defineStore("library", () => {
     stepsMax,
     cfgMin,
     cfgMax,
+    tagIds,
+    tagMode,
+    favoriteOnly,
+    albumId,
+    activeSavedQueryId,
+    searchHistory,
     searchWarnings,
     actionNotice,
     viewMode,
@@ -992,6 +1251,15 @@ export const useLibraryStore = defineStore("library", () => {
     setStepsMax,
     setCfgMin,
     setCfgMax,
+    toggleTagFilter,
+    setTagFilter,
+    setTagMode,
+    showFavorite,
+    setAlbumFilter,
+    currentSearchSnapshot,
+    applySavedQuery,
+    applySearchHistoryEntry,
+    clearSearchHistory,
     clearSearchWarnings,
     setActionNotice,
     clearActionNotice,

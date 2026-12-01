@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRouter } from "vue-router";
+import type { SavedQueryInfo, SearchParams } from "@/api/backend";
 import { useGroupsStore } from "@/stores/groups";
 import { useLibraryStore } from "@/stores/library";
+import { useOrganizeStore } from "@/stores/organize";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 const store = useWorkspaceStore();
 const library = useLibraryStore();
 const groups = useGroupsStore();
+const organize = useOrganizeStore();
 const router = useRouter();
 
 const count = computed(() => store.workspace?.imageCount ?? 0);
@@ -38,6 +41,9 @@ const allActive = computed(
 );
 const groupsActive = computed(() => library.viewMode === "groups");
 const wordCloudActive = computed(() => library.viewMode === "wordcloud");
+const favoriteActive = computed(
+  () => library.viewMode === "grid" && library.favoriteOnly,
+);
 
 const modelValue = computed({
   get: () => library.model ?? "",
@@ -77,6 +83,74 @@ function showGroups() {
 function showWordCloud() {
   goLibrary();
   library.showWordCloud();
+}
+
+function showFavorite() {
+  goLibrary();
+  library.showFavorite();
+}
+
+function applyAlbum(id: number) {
+  goLibrary();
+  library.setAlbumFilter(id);
+}
+
+function applySavedQuery(query: SavedQueryInfo) {
+  goLibrary();
+  library.applySavedQuery(query);
+}
+
+function applyHistory(params: SearchParams) {
+  goLibrary();
+  library.applySearchHistoryEntry(params);
+}
+
+function historyLabel(params: SearchParams): string {
+  return params.query?.trim() || "筛选条件";
+}
+
+function newAlbum() {
+  const name = window.prompt("新相册名称");
+  if (name?.trim()) void organize.createAlbum(name.trim());
+}
+
+function renameAlbum(id: number, name: string) {
+  const next = window.prompt("相册名称", name);
+  if (next?.trim() && next.trim() !== name) {
+    void organize.updateAlbum(id, next.trim());
+  }
+}
+
+function removeAlbum(id: number, name: string) {
+  if (!window.confirm(`删除相册“${name}”？图片本身不会被删除。`)) return;
+  if (library.albumId === id) library.setAlbumFilter(null);
+  void organize.deleteAlbum(id);
+}
+
+function removeSavedQuery(id: number, name: string) {
+  if (!window.confirm(`删除“${name}”？`)) return;
+  if (library.activeSavedQueryId === id) {
+    library.clearSearch();
+  }
+  void organize.deleteSavedQuery(id);
+}
+
+function renameSavedQuery(id: number, name: string) {
+  const next = window.prompt("保存的搜索名称", name);
+  if (!next?.trim() || next.trim() === name) return;
+  const query = organize.savedQueries.find((item) => item.id === id);
+  if (!query) return;
+  void organize.updateSavedQuery(
+    id,
+    next.trim(),
+    query.params,
+    query.pinned,
+  );
+}
+
+function saveCurrentSearch() {
+  goLibrary();
+  organize.openSavedQuery();
 }
 
 function showUnrated() {
@@ -143,6 +217,15 @@ function dateValue(event: Event): string | null {
       </button>
       <button
         class="nav-item"
+        :class="{ active: favoriteActive }"
+        type="button"
+        @click="showFavorite"
+      >
+        <span>收藏</span>
+        <span class="nav-count">{{ organize.favoriteCount }}</span>
+      </button>
+      <button
+        class="nav-item"
         :class="{ active: library.unrated }"
         type="button"
         @click="showUnrated"
@@ -192,6 +275,218 @@ function dateValue(event: Event): string | null {
       >
         <span>提示词词云</span>
       </button>
+    </div>
+
+    <div v-if="organize.error" class="sidebar-error">
+      <span>{{ organize.error }}</span>
+      <button
+        class="link-button"
+        type="button"
+        @click="organize.clearError()"
+      >
+        关闭
+      </button>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="section-title sidebar-section-head">
+        <span>相册</span>
+        <button class="link-button" type="button" @click="newAlbum">新建</button>
+      </div>
+      <div v-if="organize.albums.length === 0" class="sidebar-placeholder">
+        还没有相册
+      </div>
+      <div v-else class="sidebar-collection-list">
+        <div
+          v-for="album in organize.albums"
+          :key="album.id"
+          class="sidebar-collection-row"
+          :class="{ active: library.albumId === album.id }"
+        >
+          <button
+            class="sidebar-collection-main"
+            type="button"
+            :title="album.name"
+            @click="applyAlbum(album.id)"
+          >
+            <span class="sidebar-collection-name">{{ album.name }}</span>
+            <span class="nav-count">{{ album.count }}</span>
+          </button>
+          <button
+            class="sidebar-mini"
+            type="button"
+            title="重命名相册"
+            @click.stop="renameAlbum(album.id, album.name)"
+          >
+            ✎
+          </button>
+          <button
+            class="sidebar-mini danger"
+            type="button"
+            title="删除相册"
+            @click.stop="removeAlbum(album.id, album.name)"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="section-title sidebar-section-head">
+        <span>标签</span>
+        <button
+          class="link-button"
+          type="button"
+          @click="organize.openTagManager()"
+        >
+          管理
+        </button>
+      </div>
+      <div v-if="library.tagIds.length > 1" class="segmented tag-filter-mode">
+        <button
+          type="button"
+          :class="{ active: library.tagMode === 'any' }"
+          @click="library.setTagMode('any')"
+        >
+          任一
+        </button>
+        <button
+          type="button"
+          :class="{ active: library.tagMode === 'all' }"
+          @click="library.setTagMode('all')"
+        >
+          全部
+        </button>
+      </div>
+      <div v-if="organize.tags.length === 0" class="sidebar-placeholder">
+        还没有标签
+      </div>
+      <div v-else class="tag-filter-list">
+        <button
+          v-for="tag in organize.tags"
+          :key="tag.id"
+          class="nav-item tag-nav-item"
+          :class="{ active: library.tagIds.includes(tag.id) }"
+          type="button"
+          @click="library.toggleTagFilter(tag.id)"
+        >
+          <span class="tag-color-dot" :class="`tag-color-${tag.color}`" />
+          <span class="tag-nav-name">{{ tag.name }}</span>
+          <span class="nav-count">{{ tag.count }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="section-title sidebar-section-head">
+        <span>智能相册</span>
+        <button
+          class="link-button"
+          type="button"
+          @click="saveCurrentSearch"
+        >
+          保存当前
+        </button>
+      </div>
+      <div v-if="organize.smartAlbums.length === 0" class="sidebar-placeholder">
+        保存当前搜索后可固定到这里
+      </div>
+      <div v-else class="sidebar-collection-list">
+        <div
+          v-for="query in organize.smartAlbums"
+          :key="query.id"
+          class="sidebar-collection-row"
+          :class="{ active: library.activeSavedQueryId === query.id }"
+        >
+          <button
+            class="sidebar-collection-main"
+            type="button"
+            :title="query.name"
+            @click="applySavedQuery(query)"
+          >
+            <span class="sidebar-collection-name">{{ query.name }}</span>
+          </button>
+          <button
+            class="sidebar-mini"
+            type="button"
+            title="重命名"
+            @click.stop="renameSavedQuery(query.id, query.name)"
+          >
+            ✎
+          </button>
+          <button
+            class="sidebar-mini danger"
+            type="button"
+            title="删除"
+            @click.stop="removeSavedQuery(query.id, query.name)"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="organize.savedSearches.length" class="sidebar-section">
+      <div class="section-title">保存的搜索</div>
+      <div class="sidebar-collection-list">
+        <div
+          v-for="query in organize.savedSearches"
+          :key="query.id"
+          class="sidebar-collection-row"
+          :class="{ active: library.activeSavedQueryId === query.id }"
+        >
+          <button
+            class="sidebar-collection-main"
+            type="button"
+            :title="query.name"
+            @click="applySavedQuery(query)"
+          >
+            <span class="sidebar-collection-name">{{ query.name }}</span>
+          </button>
+          <button
+            class="sidebar-mini"
+            type="button"
+            title="重命名"
+            @click.stop="renameSavedQuery(query.id, query.name)"
+          >
+            ✎
+          </button>
+          <button
+            class="sidebar-mini danger"
+            type="button"
+            title="删除"
+            @click.stop="removeSavedQuery(query.id, query.name)"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="library.searchHistory.length" class="sidebar-section">
+      <div class="section-title sidebar-section-head">
+        <span>最近搜索</span>
+        <button
+          class="link-button"
+          type="button"
+          @click="library.clearSearchHistory()"
+        >
+          清除
+        </button>
+      </div>
+      <div class="search-history-list">
+        <button
+          v-for="(entry, index) in library.searchHistory"
+          :key="`${index}-${entry.query ?? ''}`"
+          class="nav-item history-item"
+          type="button"
+          :title="entry.query || '筛选条件'"
+          @click="applyHistory(entry)"
+        >
+          <span class="history-label">{{ historyLabel(entry) }}</span>
+        </button>
+      </div>
     </div>
 
     <div class="sidebar-section">

@@ -10,7 +10,7 @@ use crate::index::fields::{
 };
 use crate::prompt;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Sort {
     #[default]
@@ -20,7 +20,15 @@ pub enum Sort {
     Rating,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TagMode {
+    #[default]
+    Any,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchParams {
     #[serde(default)]
@@ -65,6 +73,14 @@ pub struct SearchParams {
     pub cfg_min: Option<f64>,
     #[serde(default)]
     pub cfg_max: Option<f64>,
+    #[serde(default)]
+    pub tag_ids: Vec<i64>,
+    #[serde(default)]
+    pub tag_mode: TagMode,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub album_id: Option<i64>,
     #[serde(default = "default_count_total")]
     pub count_total: bool,
     #[serde(default)]
@@ -99,6 +115,10 @@ impl Default for SearchParams {
             steps_max: None,
             cfg_min: None,
             cfg_max: None,
+            tag_ids: Vec::new(),
+            tag_mode: TagMode::Any,
+            favorite: false,
+            album_id: None,
             count_total: true,
             sort: Sort::Relevance,
             offset: 0,
@@ -259,6 +279,39 @@ fn build_query_parts(params: &SearchParams) -> (QueryParts, Vec<String>) {
         clauses.push(format!(
             "i.prompt_hash = {}",
             bind(&mut values, Value::Text(hash.to_string()))
+        ));
+    }
+    if !params.tag_ids.is_empty() {
+        let mut tag_ids = params.tag_ids.clone();
+        tag_ids.sort_unstable();
+        tag_ids.dedup();
+        let placeholders = tag_ids
+            .iter()
+            .map(|id| bind(&mut values, Value::Integer(*id)))
+            .collect::<Vec<_>>()
+            .join(",");
+        match params.tag_mode {
+            TagMode::Any => clauses.push(format!(
+                "EXISTS (SELECT 1 FROM image_tag it \
+                 WHERE it.rel_path = i.rel_path AND it.tag_id IN ({placeholders}))"
+            )),
+            TagMode::All => clauses.push(format!(
+                "(SELECT COUNT(DISTINCT it.tag_id) FROM image_tag it \
+                 WHERE it.rel_path = i.rel_path AND it.tag_id IN ({placeholders})) = {}",
+                tag_ids.len()
+            )),
+        }
+    }
+    if params.favorite {
+        clauses.push(
+            "EXISTS (SELECT 1 FROM image_favorite f WHERE f.rel_path = i.rel_path)".to_string(),
+        );
+    }
+    if let Some(album_id) = params.album_id {
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM album_image ai \
+             WHERE ai.rel_path = i.rel_path AND ai.album_id = {})",
+            bind(&mut values, Value::Integer(album_id))
         ));
     }
 

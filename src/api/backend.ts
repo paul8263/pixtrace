@@ -36,6 +36,59 @@ export interface WordFrequency {
   count: number;
 }
 
+export type TagMode = "any" | "all";
+
+export interface TagInfo {
+  id: number;
+  name: string;
+  color: string;
+  count: number;
+  sortOrder: number;
+}
+
+export interface TagRef {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface AlbumInfo {
+  id: number;
+  name: string;
+  count: number;
+  coverId: number | null;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SavedQueryKind = "search" | "smart_album";
+
+export interface SavedQueryInfo {
+  id: number;
+  name: string;
+  kind: SavedQueryKind;
+  params: SearchParams;
+  color: string | null;
+  pinned: boolean;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OrganizeOverview {
+  tags: TagInfo[];
+  albums: AlbumInfo[];
+  savedQueries: SavedQueryInfo[];
+  favoriteCount: number;
+}
+
+export interface ImageOrganize {
+  tags: TagRef[];
+  favorite: boolean;
+  albumIds: number[];
+}
+
 export interface CacheStats {
   thumbCount: number;
   thumbBytes: number;
@@ -96,6 +149,10 @@ export interface SearchParams {
   stepsMax?: number | null;
   cfgMin?: number | null;
   cfgMax?: number | null;
+  tagIds?: number[];
+  tagMode?: TagMode;
+  favorite?: boolean;
+  albumId?: number | null;
   countTotal?: boolean;
   sort?: SortKey;
   offset?: number;
@@ -176,6 +233,9 @@ export interface ImageDetail {
   hasRawText: boolean;
   indexedAt: number | null;
   stars: number | null;
+  tags: TagRef[];
+  favorite: boolean;
+  albumIds: number[];
 }
 
 export interface ImageAsset {
@@ -267,6 +327,83 @@ export const getPromptWordFrequencies = (limit = 5000) =>
 
 export const expandPromptTerms = (terms: string[]) =>
   invoke<string[]>("expand_prompt_terms", { terms });
+
+export const getOrganizeOverview = () =>
+  invoke<OrganizeOverview>("get_organize_overview");
+
+export const getImageOrganize = (id: number) =>
+  invoke<ImageOrganize>("get_image_organize", { id });
+
+export const createTag = (name: string, color: string) =>
+  invoke<OrganizeOverview>("create_tag", { name, color });
+
+export const updateTag = (id: number, name: string, color: string) =>
+  invoke<OrganizeOverview>("update_tag", { id, name, color });
+
+export const deleteTag = (id: number) =>
+  invoke<OrganizeOverview>("delete_tag", { id });
+
+export const setImageTags = (
+  ids: number[],
+  addTagIds: number[],
+  removeTagIds: number[],
+) =>
+  invoke<OrganizeOverview>("set_image_tags", {
+    ids,
+    addTagIds,
+    removeTagIds,
+  });
+
+export const setFavorite = (ids: number[], favorite: boolean) =>
+  invoke<OrganizeOverview>("set_favorite", { ids, favorite });
+
+export const createAlbum = (name: string) =>
+  invoke<OrganizeOverview>("create_album", { name });
+
+export const updateAlbum = (id: number, name: string) =>
+  invoke<OrganizeOverview>("update_album", { id, name });
+
+export const deleteAlbum = (id: number) =>
+  invoke<OrganizeOverview>("delete_album", { id });
+
+export const addImagesToAlbum = (ids: number[], albumId: number) =>
+  invoke<OrganizeOverview>("add_images_to_album", { ids, albumId });
+
+export const removeImagesFromAlbum = (ids: number[], albumId: number) =>
+  invoke<OrganizeOverview>("remove_images_from_album", { ids, albumId });
+
+export const createSavedQuery = (
+  name: string,
+  kind: SavedQueryKind,
+  params: SearchParams,
+  color: string | null,
+  pinned: boolean,
+) =>
+  invoke<OrganizeOverview>("create_saved_query", {
+    name,
+    kind,
+    params,
+    color,
+    pinned,
+  });
+
+export const updateSavedQuery = (
+  id: number,
+  name: string,
+  params: SearchParams,
+  color: string | null,
+  pinned: boolean,
+) =>
+  invoke<OrganizeOverview>("update_saved_query", {
+    id,
+    name,
+    params,
+    color,
+    pinned,
+  });
+
+export const deleteSavedQuery = (id: number) =>
+  invoke<OrganizeOverview>("delete_saved_query", { id });
 
 export const setRating = (id: number, stars: number) =>
   invoke<RatingResult>("set_rating", { id, stars });

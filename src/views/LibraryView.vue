@@ -14,11 +14,13 @@ import EmptyState from "@/components/common/EmptyState.vue";
 import { useCompareStore } from "@/stores/compare";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
+import { useOrganizeStore } from "@/stores/organize";
 import { useSelectionStore } from "@/stores/selection";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 const store = useWorkspaceStore();
 const library = useLibraryStore();
+const organize = useOrganizeStore();
 const selection = useSelectionStore();
 const compare = useCompareStore();
 const exportStore = useExportStore();
@@ -31,6 +33,17 @@ const total = computed(() => {
 });
 
 const title = computed(() => {
+  if (library.activeSavedQueryId !== null) {
+    const saved = organize.savedQueries.find(
+      (query) => query.id === library.activeSavedQueryId,
+    );
+    if (saved) return saved.name;
+  }
+  if (library.albumId !== null) {
+    const album = organize.albums.find((item) => item.id === library.albumId);
+    if (album) return `相册：${album.name}`;
+  }
+  if (library.favoriteOnly) return "收藏";
   if (library.promptHash) return "同提示词图像";
   if (library.isSearching) return "搜索结果";
   return "全部图片";
@@ -53,6 +66,27 @@ function exportFromMenu() {
   if (!menu) return;
   library.closeContextMenu();
   exportStore.openWithIds([menu.image.id]);
+}
+
+function favoriteFromMenu() {
+  const menu = library.contextMenu;
+  if (!menu) return;
+  library.closeContextMenu();
+  void organize.toggleFavorite([menu.image.id]);
+}
+
+function tagFromMenu() {
+  const menu = library.contextMenu;
+  if (!menu) return;
+  library.closeContextMenu();
+  organize.openTagPicker([menu.image.id]);
+}
+
+function albumFromMenu() {
+  const menu = library.contextMenu;
+  if (!menu) return;
+  library.closeContextMenu();
+  organize.openAlbumPicker([menu.image.id]);
 }
 
 async function exportResultList() {
@@ -244,6 +278,9 @@ async function exportResultList() {
       :x="library.contextMenu.x"
       :y="library.contextMenu.y"
       @open="openContextImage"
+      @favorite="favoriteFromMenu"
+      @tag="tagFromMenu"
+      @album="albumFromMenu"
       @export="exportFromMenu"
       @delete="requestDeleteFromMenu"
       @close="library.closeContextMenu()"

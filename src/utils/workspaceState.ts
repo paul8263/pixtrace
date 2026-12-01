@@ -22,6 +22,11 @@ export interface WorkspaceUiState {
   stepsMax?: number | null;
   cfgMin?: number | null;
   cfgMax?: number | null;
+  tagIds?: number[];
+  tagMode?: "any" | "all";
+  favoriteOnly?: boolean;
+  albumId?: number | null;
+  activeSavedQueryId?: number | null;
   sidebarWidth?: number;
   detailPanelWidth?: number;
   filmstripHeight?: number;

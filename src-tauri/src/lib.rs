@@ -4,6 +4,7 @@ pub mod image_actions;
 pub mod index;
 pub mod indexer;
 pub mod metadata;
+pub mod organize;
 pub mod paths;
 pub mod prompt;
 pub mod protocol;
@@ -70,6 +71,21 @@ pub fn run() {
             image_actions::export_contact_sheet,
             wordcloud::get_prompt_word_frequencies,
             wordcloud::expand_prompt_terms,
+            organize::get_organize_overview,
+            organize::get_image_organize,
+            organize::create_tag,
+            organize::update_tag,
+            organize::delete_tag,
+            organize::set_image_tags,
+            organize::set_favorite,
+            organize::create_album,
+            organize::update_album,
+            organize::delete_album,
+            organize::add_images_to_album,
+            organize::remove_images_from_album,
+            organize::create_saved_query,
+            organize::update_saved_query,
+            organize::delete_saved_query,
         ])
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();

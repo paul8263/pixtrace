@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -92,6 +92,61 @@ CREATE INDEX IF NOT EXISTS idx_image_height
   ON image(height) WHERE deleted_at IS NULL;
 "#;
 
+const SCHEMA_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS tag (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  color      TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS image_tag (
+  rel_path   TEXT NOT NULL,
+  tag_id     INTEGER NOT NULL REFERENCES tag(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (rel_path, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_image_tag_tag
+  ON image_tag(tag_id, rel_path);
+
+CREATE TABLE IF NOT EXISTS album (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS album_image (
+  album_id  INTEGER NOT NULL REFERENCES album(id) ON DELETE CASCADE,
+  rel_path  TEXT NOT NULL,
+  added_at  INTEGER NOT NULL,
+  PRIMARY KEY (album_id, rel_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_album_image_rel
+  ON album_image(rel_path, album_id);
+
+CREATE TABLE IF NOT EXISTS image_favorite (
+  rel_path   TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_query (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  params_json TEXT NOT NULL,
+  color       TEXT,
+  pinned      INTEGER NOT NULL DEFAULT 0,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+"#;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("打开数据库失败: {}", path.display()))?;
@@ -132,6 +187,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         }
         if version < 4 {
             conn.execute_batch(SCHEMA_V4)?;
+        }
+        if version < 5 {
+            conn.execute_batch(SCHEMA_V5)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

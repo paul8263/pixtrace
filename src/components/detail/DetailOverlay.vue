@@ -11,6 +11,7 @@ import {
 } from "@/api/backend";
 import RatingStars from "@/components/common/RatingStars.vue";
 import { useLibraryStore } from "@/stores/library";
+import { useOrganizeStore } from "@/stores/organize";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { formatA1111 } from "@/utils/a1111";
 import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
@@ -19,6 +20,7 @@ import MetadataPanel from "./MetadataPanel.vue";
 import ZoomPanViewer from "./ZoomPanViewer.vue";
 
 const library = useLibraryStore();
+const organize = useOrganizeStore();
 const workspace = useWorkspaceStore();
 
 const PANEL_MIN = 260;
@@ -353,7 +355,7 @@ function isTyping(event: KeyboardEvent): boolean {
 }
 
 watch(
-  [() => item.value?.id, () => library.revision],
+  [() => item.value?.id, () => library.revision, () => organize.revision],
   async ([id]) => {
     const request = ++detailRequest;
     if (id === undefined || id === null) {
@@ -380,6 +382,7 @@ watch(
 
 function onKeydown(event: KeyboardEvent) {
   if (isTyping(event)) return;
+  if (document.querySelector(".settings-backdrop")) return;
   if (event.key === "Escape") {
     event.preventDefault();
     library.close();

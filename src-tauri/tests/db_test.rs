@@ -31,7 +31,7 @@ fn migrates_v2_database_with_metadata_source_column() {
     drop(conn);
 
     let conn = db::open(&path).unwrap();
-    assert_eq!(db::schema_version(&conn).unwrap(), 4);
+    assert_eq!(db::schema_version(&conn).unwrap(), db::SCHEMA_VERSION);
     let columns: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('image') WHERE name = 'metadata_source'",

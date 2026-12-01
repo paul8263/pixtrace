@@ -12,6 +12,7 @@ use crate::index::groups::{self, GroupPage, GroupParams};
 use crate::index::query::{self, FilterOptions, SearchParams, SearchResult, Sort};
 use crate::index::{db, writer};
 use crate::indexer::{IndexProgress, Indexer};
+use crate::organize;
 use crate::paths::{Mode, Paths};
 use crate::prompt;
 use crate::ratings;
@@ -121,6 +122,9 @@ pub struct ImageDetail {
     pub has_raw_text: bool,
     pub indexed_at: Option<i64>,
     pub stars: Option<i64>,
+    pub tags: Vec<organize::TagRef>,
+    pub favorite: bool,
+    pub album_ids: Vec<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -637,6 +641,9 @@ fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDet
                     has_workflow_json: row.get(19)?,
                     has_raw_text: row.get(20)?,
                     stars: row.get(21)?,
+                    tags: Vec::new(),
+                    favorite: false,
+                    album_ids: Vec::new(),
                 })
             },
         )
@@ -650,6 +657,14 @@ fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDet
         let (tokens, truncated) = tokenize_prompt_preview(text);
         detail.negative_tokens = tokens;
         detail.negative_tokens_truncated = truncated;
+    }
+    match organize::image_organize_by_rel_path(&workspace.db, &detail.rel_path) {
+        Ok(organize) => {
+            detail.tags = organize.tags;
+            detail.favorite = organize.favorite;
+            detail.album_ids = organize.album_ids;
+        }
+        Err(error) => tracing::warn!(%error, "image organize lookup failed"),
     }
     Ok(detail)
 }
@@ -931,6 +946,13 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
     }
     if let Err(error) = ratings::export(&conn, &root) {
         tracing::warn!(%error, "rating snapshot export failed");
+    }
+    match organize::restore(&mut conn, &root) {
+        Ok(()) => {}
+        Err(error) => tracing::warn!(%error, "organize snapshot restore failed"),
+    }
+    if let Err(error) = organize::export_all(&conn, &root) {
+        tracing::warn!(%error, "organize snapshot export failed");
     }
 
     let stored_parser: Option<String> = conn

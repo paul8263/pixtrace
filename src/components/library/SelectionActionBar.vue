@@ -2,11 +2,28 @@
 import { exportContactSheet, pickSaveFile } from "@/api/backend";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
+import { useOrganizeStore } from "@/stores/organize";
 import { useSelectionStore } from "@/stores/selection";
 
 const library = useLibraryStore();
+const organize = useOrganizeStore();
 const selection = useSelectionStore();
 const exportStore = useExportStore();
+
+async function tagSelection() {
+  const ids = await library.resolveSelectedIds();
+  if (ids.length > 0) organize.openTagPicker(ids);
+}
+
+async function addSelectionToAlbum() {
+  const ids = await library.resolveSelectedIds();
+  if (ids.length > 0) organize.openAlbumPicker(ids);
+}
+
+async function favoriteSelection() {
+  const ids = await library.resolveSelectedIds();
+  if (ids.length > 0) await organize.setFavorite(ids, true);
+}
 
 async function exportSelection() {
   const ids = await library.resolveSelectedIds();
@@ -52,6 +69,15 @@ async function makeContactSheet() {
       @click="library.openCompareSelection()"
     >
       对比
+    </button>
+    <button class="button ghost" type="button" @click="favoriteSelection">
+      收藏
+    </button>
+    <button class="button ghost" type="button" @click="tagSelection">
+      标签…
+    </button>
+    <button class="button ghost" type="button" @click="addSelectionToAlbum">
+      加入相册…
     </button>
     <button class="button ghost" type="button" @click="exportSelection">
       导出选中…

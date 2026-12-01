@@ -5,7 +5,9 @@ import TopToolbar from "./TopToolbar.vue";
 import FilterSidebar from "./FilterSidebar.vue";
 import StatusBar from "./StatusBar.vue";
 import SettingsOverlay from "./SettingsOverlay.vue";
+import OrganizeOverlays from "@/components/organize/OrganizeOverlays.vue";
 import { useLibraryStore } from "@/stores/library";
+import { useOrganizeStore } from "@/stores/organize";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
 
@@ -15,6 +17,7 @@ const SIDEBAR_KEY = "pixtrace.sidebarWidth";
 
 const store = useWorkspaceStore();
 const library = useLibraryStore();
+const organize = useOrganizeStore();
 const dismissedWarning = ref<string | null>(null);
 const sidebarWidth = ref(loadSidebarWidth());
 const sidebarResizing = ref(false);
@@ -121,6 +124,34 @@ watch(warning, () => {
 });
 
 watch(
+  () => organize.revision,
+  () => {
+    const tagIds = new Set(organize.tags.map((tag) => tag.id));
+    if (library.tagIds.some((id) => !tagIds.has(id))) {
+      library.setTagFilter(
+        library.tagIds.filter((id) => tagIds.has(id)),
+        library.tagMode,
+      );
+      return;
+    }
+    if (
+      library.albumId !== null &&
+      !organize.albums.some((album) => album.id === library.albumId)
+    ) {
+      library.setAlbumFilter(null);
+      return;
+    }
+    if (
+      library.favoriteOnly ||
+      library.albumId !== null ||
+      library.tagIds.length > 0
+    ) {
+      void library.refresh();
+    }
+  },
+);
+
+watch(
   () => store.workspace?.root,
   (root) => {
     if (!root) return;
@@ -185,5 +216,6 @@ onBeforeUnmount(() => {
     </main>
     <StatusBar />
     <SettingsOverlay v-if="store.settingsOpen" />
+    <OrganizeOverlays />
   </div>
 </template>

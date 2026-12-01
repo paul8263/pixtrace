@@ -24,6 +24,7 @@ import {
 } from "@/api/backend";
 import { useLibraryStore } from "./library";
 import { useGroupsStore } from "./groups";
+import { useOrganizeStore } from "./organize";
 
 const emptyProgress = (): IndexProgress => ({
   running: false,
@@ -63,6 +64,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (initialized.value) return;
     initialized.value = true;
     try {
+      const organize = useOrganizeStore();
+      void organize.init();
       appInfo.value = await getAppInfo();
       recentWorkspaces.value = await getRecentWorkspaces();
       workspace.value = await getWorkspaceState();
@@ -70,6 +73,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       if (workspace.value) {
         await useLibraryStore().resetWorkspace(workspace.value.root);
         useGroupsStore().reset();
+        await organize.refresh();
+      } else {
+        organize.reset();
       }
       await listen<IndexProgress>("scan:progress", (event) => {
         progress.value = event.payload;
@@ -96,6 +102,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       progress.value = await getIndexProgress();
       await useLibraryStore().resetWorkspace(workspace.value.root);
       useGroupsStore().reset();
+      await useOrganizeStore().refresh();
       recentWorkspaces.value = await getRecentWorkspaces();
       return true;
     } catch (cause) {
@@ -119,6 +126,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       const groups = useGroupsStore();
       groups.reset();
       void groups.load(true);
+      void useOrganizeStore().refresh();
     } catch (cause) {
       error.value = String(cause);
     } finally {

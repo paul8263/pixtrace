@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { getImageAsset, type AssetKind, type ImageDetail } from "@/api/backend";
+import { useOrganizeStore } from "@/stores/organize";
 import FileInfoPanel from "./FileInfoPanel.vue";
 import ParameterPanel from "./ParameterPanel.vue";
 import PromptPanel from "./PromptPanel.vue";
@@ -11,6 +12,32 @@ const props = defineProps<{
   loading: boolean;
   error: string | null;
 }>();
+
+const organize = useOrganizeStore();
+const albumNames = computed(() => {
+  if (!props.detail) return [];
+  return props.detail.albumIds
+    .map((id) => organize.albums.find((album) => album.id === id)?.name)
+    .filter((name): name is string => Boolean(name));
+});
+
+function removeTag(tagId: number) {
+  if (!props.detail) return;
+  void organize.setImageTags([props.detail.id], [], [tagId]);
+}
+
+function toggleFavorite() {
+  if (!props.detail) return;
+  void organize.setFavorite([props.detail.id], !props.detail.favorite);
+}
+
+function pickTags() {
+  if (props.detail) organize.openTagPicker([props.detail.id]);
+}
+
+function pickAlbum() {
+  if (props.detail) organize.openAlbumPicker([props.detail.id]);
+}
 
 type Tab = "prompt" | "params" | "workflow" | "file";
 
@@ -115,6 +142,50 @@ const rawLoading = computed(() =>
     <div v-if="loading" class="panel-state">载入元数据…</div>
     <div v-else-if="error" class="panel-state error">{{ error }}</div>
     <template v-else-if="detail">
+      <div class="organize-bar">
+        <div class="organize-bar-row">
+          <button
+            class="organize-favorite"
+            :class="{ active: detail.favorite }"
+            type="button"
+            :aria-pressed="detail.favorite"
+            @click="toggleFavorite"
+          >
+            <span aria-hidden="true">{{ detail.favorite ? "★" : "☆" }}</span>
+            收藏
+          </button>
+          <button class="link-button" type="button" @click="pickAlbum">
+            加入相册…
+          </button>
+          <span v-for="name in albumNames" :key="name" class="album-chip">
+            {{ name }}
+          </span>
+        </div>
+        <div class="organize-tags">
+          <span class="filter-label">标签</span>
+          <span
+            v-for="tag in detail.tags"
+            :key="tag.id"
+            class="tag-chip"
+            :class="`tag-color-${tag.color}`"
+          >
+            <span class="tag-color-dot" :class="`tag-color-${tag.color}`" />
+            {{ tag.name }}
+            <button
+              class="tag-chip-remove"
+              type="button"
+              :aria-label="`移除标签 ${tag.name}`"
+              @click="removeTag(tag.id)"
+            >
+              ×
+            </button>
+          </span>
+          <button class="link-button" type="button" @click="pickTags">
+            + 标签
+          </button>
+        </div>
+      </div>
+
       <nav class="panel-tabs">
         <button
           v-for="tab in tabs"
