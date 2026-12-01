@@ -390,6 +390,11 @@ export const useLibraryStore = defineStore("library", () => {
     if (query.value === value) return;
     query.value = value;
     searchPending.value = false;
+    if (viewMode.value === "wordcloud") {
+      cancelQueryTimer();
+      persistWorkspaceState();
+      return;
+    }
     viewMode.value = "grid";
     persistWorkspaceState();
     cancelQueryTimer();
@@ -584,7 +589,7 @@ export const useLibraryStore = defineStore("library", () => {
     void reset();
   }
 
-  function clearSearch() {
+  function clearSearch(navigate = true) {
     cancelQueryTimer();
     query.value = "";
     searchPending.value = false;
@@ -595,7 +600,9 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     promptHash.value = null;
     resetAdvancedFilters();
-    viewMode.value = "grid";
+    if (navigate || viewMode.value !== "wordcloud") {
+      viewMode.value = "grid";
+    }
     void reset();
   }
 

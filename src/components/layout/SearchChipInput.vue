@@ -186,7 +186,7 @@ function removeToken(index: number) {
     editingIndex.value -= 1;
   }
   emitQuery();
-  emit("search");
+  if (library.viewMode !== "wordcloud") emit("search");
   void nextTick(() => inputRef.value?.focus());
 }
 
@@ -257,7 +257,7 @@ function commitEditing(search: boolean, refocus = true) {
   editingIndex.value = null;
   editingText.value = "";
   emitQuery();
-  if (search) emit("search");
+  if (search && library.viewMode !== "wordcloud") emit("search");
   if (refocus) {
     void nextTick(() => inputRef.value?.focus());
   }

@@ -56,7 +56,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         :disabled="!store.hasWorkspace"
         @update:model-value="library.setQuery"
         @search="library.applyQuery()"
-        @clear="library.clearSearch()"
+        @clear="library.clearSearch(false)"
       />
     </div>
 
