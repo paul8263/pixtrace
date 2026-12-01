@@ -89,6 +89,47 @@ export interface ImageOrganize {
   albumIds: number[];
 }
 
+export type BatchTarget =
+  | { mode: "ids"; ids: number[] }
+  | { mode: "query"; params: SearchParams; excludeIds: number[] };
+
+export interface BatchProgress {
+  running: boolean;
+  phase: string;
+  total: number;
+  done: number;
+  failed: number;
+  canceled: boolean;
+}
+
+export interface BatchFailure {
+  id: number;
+  relPath: string;
+  error: string;
+}
+
+export interface BatchResult {
+  applied: number;
+  failed: BatchFailure[];
+  canceled: boolean;
+  undoAvailable: boolean;
+  label: string;
+}
+
+export interface RenamePreviewItem {
+  id: number;
+  relPath: string;
+  newRelPath: string;
+  conflict: boolean;
+  error: string | null;
+}
+
+export interface RenamePreview {
+  total: number;
+  conflicts: number;
+  items: RenamePreviewItem[];
+}
+
 export interface CacheStats {
   thumbCount: number;
   thumbBytes: number;
@@ -408,6 +449,56 @@ export const updateSavedQuery = (
 export const deleteSavedQuery = (id: number) =>
   invoke<OrganizeOverview>("delete_saved_query", { id });
 
+export const batchSetRating = (target: BatchTarget, stars: number | null) =>
+  invoke<BatchResult>("batch_set_rating", { target, stars });
+
+export const batchSetTags = (
+  target: BatchTarget,
+  addTagIds: number[],
+  removeTagIds: number[],
+) =>
+  invoke<BatchResult>("batch_set_tags", {
+    target,
+    addTagIds,
+    removeTagIds,
+  });
+
+export const batchSetFavorite = (target: BatchTarget, favorite: boolean) =>
+  invoke<BatchResult>("batch_set_favorite", { target, favorite });
+
+export const batchAddToAlbum = (target: BatchTarget, albumId: number) =>
+  invoke<BatchResult>("batch_add_to_album", { target, albumId });
+
+export const batchRemoveFromAlbum = (target: BatchTarget, albumId: number) =>
+  invoke<BatchResult>("batch_remove_from_album", { target, albumId });
+
+export const batchDelete = (target: BatchTarget, permanent: boolean) =>
+  invoke<BatchResult>("batch_delete", { target, permanent });
+
+export const batchMove = (
+  target: BatchTarget,
+  destination: string,
+  preserveRelative: boolean,
+) =>
+  invoke<BatchResult>("batch_move", {
+    target,
+    destination,
+    preserveRelative,
+  });
+
+export const previewBatchRename = (target: BatchTarget, template: string) =>
+  invoke<RenamePreview>("preview_batch_rename", { target, template });
+
+export const batchRename = (target: BatchTarget, template: string) =>
+  invoke<BatchResult>("batch_rename", { target, template });
+
+export const undoLastBatch = () => invoke<BatchResult>("undo_last_batch");
+
+export const cancelBatch = () => invoke<void>("cancel_batch");
+
+export const getBatchProgress = () =>
+  invoke<BatchProgress>("get_batch_progress");
+
 export const setRating = (id: number, stars: number) =>
   invoke<RatingResult>("set_rating", { id, stars });
 
@@ -434,6 +525,21 @@ export const exportImages = (
 ) =>
   invoke<ExportResult>("export_images", {
     ids,
+    outputDir,
+    scalePercent,
+    includeMetadata,
+    metadataFormat,
+  });
+
+export const exportImagesTarget = (
+  target: BatchTarget,
+  outputDir: string,
+  scalePercent: number,
+  includeMetadata: boolean,
+  metadataFormat: string,
+) =>
+  invoke<ExportResult>("export_images_target", {
+    target,
     outputDir,
     scalePercent,
     includeMetadata,

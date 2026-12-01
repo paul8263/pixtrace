@@ -3,7 +3,6 @@ import { defineStore } from "pinia";
 import { computed, reactive, ref } from "vue";
 import {
   clearRating as invokeClearRating,
-  deleteImages,
   getFilterOptions,
   getImageDetail,
   listImageIds,
@@ -13,6 +12,7 @@ import {
   type ImageDetail,
   type ImageSummary,
   type IndexProgress,
+  type BatchTarget,
   type SavedQueryInfo,
   type SearchParams,
   type SortKey,
@@ -20,6 +20,7 @@ import {
 } from "@/api/backend";
 import { addQueryTerm, type AddTermAction } from "@/utils/searchQuery";
 import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
+import { useBatchStore } from "./batch";
 import { useCompareStore } from "./compare";
 import { useGroupsStore } from "./groups";
 import { useSelectionStore } from "./selection";
@@ -957,6 +958,17 @@ export const useLibraryStore = defineStore("library", () => {
     return all.filter((id) => !selection.excludedIds.has(id));
   }
 
+  function currentBatchTarget(): BatchTarget {
+    if (selection.selectAllActive) {
+      return {
+        mode: "query",
+        params: currentParams(0, PAGE_SIZE),
+        excludeIds: [...selection.excludedIds],
+      };
+    }
+    return { mode: "ids", ids: [...selection.selectedIds] };
+  }
+
   async function currentResultIds(): Promise<number[]> {
     return listImageIds(currentParams());
   }
@@ -1041,17 +1053,17 @@ export const useLibraryStore = defineStore("library", () => {
     deleting.value = true;
     deleteError.value = null;
     try {
-      const ids =
+      const batchTarget: BatchTarget =
         target.kind === "image"
-          ? [target.image.id]
-          : await resolveSelectedIds();
-      if (ids.length === 0) {
-        deleteError.value = "没有选中的图片。";
+          ? { mode: "ids", ids: [target.image.id] }
+          : currentBatchTarget();
+      const batch = useBatchStore();
+      const result = await batch.remove(batchTarget, permanent);
+      if (!result) {
+        deleteError.value = batch.error ?? "删除失败。";
         return false;
       }
-      const result = await deleteImages(ids, permanent);
       const failedIds = new Set(result.failed.map((failure) => failure.id));
-      const deletedIds = ids.filter((id) => !failedIds.has(id));
       if (result.failed.length > 0) {
         const preview = result.failed
           .slice(0, 3)
@@ -1062,7 +1074,7 @@ export const useLibraryStore = defineStore("library", () => {
             ? `${result.failed.length} 张图片删除失败：${preview}…`
             : preview;
       }
-      if (deletedIds.length === 0) {
+      if (result.applied === 0) {
         return false;
       }
 
@@ -1076,8 +1088,10 @@ export const useLibraryStore = defineStore("library", () => {
         const remaining = inCompare
           ? compare.selected.filter((item) => item.id !== target.image.id)
           : [];
-        selection.remove(target.image.id);
-        if (inCompare) {
+        if (!failedIds.has(target.image.id)) {
+          selection.remove(target.image.id);
+        }
+        if (inCompare && !failedIds.has(target.image.id)) {
           compare.set(remaining);
         }
         if (wasActive) {
@@ -1086,18 +1100,16 @@ export const useLibraryStore = defineStore("library", () => {
         if (target.fromCompare && remaining.length === 1) {
           detailAfterDelete = remaining[0];
         }
-      } else if (result.failed.length === 0) {
-        selection.clear();
       } else {
-        selection.set([...failedIds]);
+        selection.clear();
       }
 
       if (result.failed.length === 0) {
         deleteTarget.value = null;
       }
       deleteNotice.value = permanent
-        ? `已永久删除 ${deletedIds.length.toLocaleString()} 张图片。`
-        : `已将 ${deletedIds.length.toLocaleString()} 张图片移到回收站。`;
+        ? `已永久删除 ${result.applied.toLocaleString()} 张图片。`
+        : `已将 ${result.applied.toLocaleString()} 张图片移到回收站。`;
       await refresh();
       await loadFilterOptions();
       void useGroupsStore().refresh();
@@ -1280,6 +1292,7 @@ export const useLibraryStore = defineStore("library", () => {
     requestDelete,
     requestDeleteSelection,
     resolveSelectedIds,
+    currentBatchTarget,
     currentResultIds,
     cancelDelete,
     clearDeleteNotice,

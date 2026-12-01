@@ -1,23 +1,36 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getImageOrganize } from "@/api/backend";
+import { useBatchStore } from "@/stores/batch";
+import { useGroupsStore } from "@/stores/groups";
+import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
 
 const organize = useOrganizeStore();
-const ids = ref([...(organize.tagPickerIds ?? [])]);
+const library = useLibraryStore();
+const batch = useBatchStore();
+const groups = useGroupsStore();
+const target = ref(organize.tagPickerTarget);
+const count = organize.tagPickerCount;
+const singleId = computed(() =>
+  target.value?.mode === "ids" && target.value.ids.length === 1
+    ? target.value.ids[0]
+    : null,
+);
 const selected = ref<Set<number>>(new Set());
 const initial = ref<Set<number>>(new Set());
 const mode = ref<"add" | "remove">("add");
 const loading = ref(false);
 const busy = ref(false);
 const localError = ref<string | null>(null);
-const single = computed(() => ids.value.length === 1);
+const single = computed(() => singleId.value !== null);
 const canApply = computed(
   () => !loading.value && !busy.value && (single.value || selected.value.size > 0),
 );
 
 async function loadCurrent() {
-  if (ids.value.length !== 1) {
+  const id = singleId.value;
+  if (id === null) {
     initial.value = new Set();
     selected.value = new Set();
     return;
@@ -25,7 +38,7 @@ async function loadCurrent() {
   loading.value = true;
   localError.value = null;
   try {
-    const image = await getImageOrganize(ids.value[0]);
+    const image = await getImageOrganize(id);
     const current = new Set(image.tags.map((tag) => tag.id));
     initial.value = current;
     selected.value = new Set(current);
@@ -45,22 +58,33 @@ function toggle(id: number) {
 }
 
 async function apply() {
-  if (ids.value.length === 0 || busy.value) return;
+  if (!target.value || busy.value) return;
   busy.value = true;
   localError.value = null;
-  let ok = false;
+  let add: number[] = [];
+  let remove: number[] = [];
   if (single.value) {
-    const add = [...selected.value].filter((id) => !initial.value.has(id));
-    const remove = [...initial.value].filter((id) => !selected.value.has(id));
-    ok = await organize.setImageTags(ids.value, add, remove);
+    add = [...selected.value].filter((id) => !initial.value.has(id));
+    remove = [...initial.value].filter((id) => !selected.value.has(id));
   } else if (mode.value === "add") {
-    ok = await organize.setImageTags(ids.value, [...selected.value], []);
+    add = [...selected.value];
   } else {
-    ok = await organize.setImageTags(ids.value, [], [...selected.value]);
+    remove = [...selected.value];
   }
+  const result = await batch.setTags(target.value, add, remove);
   busy.value = false;
-  if (ok) organize.closeTagPicker();
-  else localError.value = organize.error;
+  if (result) {
+    organize.closeTagPicker();
+    organize.markChanged();
+    await Promise.all([
+      organize.refresh(),
+      library.refresh(),
+      library.loadFilterOptions(),
+      groups.refresh(),
+    ]);
+  } else {
+    localError.value = batch.error;
+  }
 }
 
 function close() {
@@ -101,7 +125,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
         <p class="muted organize-dialog-hint">
           <template v-if="single">勾选标签后保存，取消勾选会移除该标签。</template>
           <template v-else>
-            将操作 {{ ids.length }} 张图片。
+            将操作 {{ count }} 张图片。
           </template>
         </p>
 

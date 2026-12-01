@@ -17,6 +17,7 @@ import {
   updateAlbum as invokeUpdateAlbum,
   updateSavedQuery as invokeUpdateSavedQuery,
   updateTag as invokeUpdateTag,
+  type BatchTarget,
   type OrganizeOverview,
   type SavedQueryKind,
   type SearchParams,
@@ -38,8 +39,10 @@ export const useOrganizeStore = defineStore("organize", () => {
   const initialized = ref(false);
 
   const tagManagerOpen = ref(false);
-  const tagPickerIds = ref<number[] | null>(null);
-  const albumPickerIds = ref<number[] | null>(null);
+  const tagPickerTarget = ref<BatchTarget | null>(null);
+  const tagPickerCount = ref(0);
+  const albumPickerTarget = ref<BatchTarget | null>(null);
+  const albumPickerCount = ref(0);
   const albumEditor = ref<{ id: number | null; name: string } | null>(null);
   const savedQueryOpen = ref(false);
   const savedQueryEditId = ref<number | null>(null);
@@ -91,8 +94,10 @@ export const useOrganizeStore = defineStore("organize", () => {
     overview.value = emptyOverview();
     error.value = null;
     tagManagerOpen.value = false;
-    tagPickerIds.value = null;
-    albumPickerIds.value = null;
+    tagPickerTarget.value = null;
+    tagPickerCount.value = 0;
+    albumPickerTarget.value = null;
+    albumPickerCount.value = 0;
     albumEditor.value = null;
     savedQueryOpen.value = false;
     savedQueryEditId.value = null;
@@ -106,6 +111,10 @@ export const useOrganizeStore = defineStore("organize", () => {
     overview.value = next;
     revision.value += 1;
     error.value = null;
+  }
+
+  function markChanged() {
+    revision.value += 1;
   }
 
   async function run(task: () => Promise<OrganizeOverview>): Promise<boolean> {
@@ -207,19 +216,33 @@ export const useOrganizeStore = defineStore("organize", () => {
   }
 
   function openTagPicker(ids: number[]) {
-    tagPickerIds.value = [...new Set(ids)];
+    const unique = [...new Set(ids)];
+    openTagPickerTarget({ mode: "ids", ids: unique }, unique.length);
+  }
+
+  function openTagPickerTarget(target: BatchTarget, count: number) {
+    tagPickerTarget.value = target;
+    tagPickerCount.value = count;
   }
 
   function closeTagPicker() {
-    tagPickerIds.value = null;
+    tagPickerTarget.value = null;
+    tagPickerCount.value = 0;
   }
 
   function openAlbumPicker(ids: number[]) {
-    albumPickerIds.value = [...new Set(ids)];
+    const unique = [...new Set(ids)];
+    openAlbumPickerTarget({ mode: "ids", ids: unique }, unique.length);
+  }
+
+  function openAlbumPickerTarget(target: BatchTarget, count: number) {
+    albumPickerTarget.value = target;
+    albumPickerCount.value = count;
   }
 
   function closeAlbumPicker() {
-    albumPickerIds.value = null;
+    albumPickerTarget.value = null;
+    albumPickerCount.value = 0;
   }
 
   function openAlbumCreate() {
@@ -264,14 +287,17 @@ export const useOrganizeStore = defineStore("organize", () => {
     smartAlbums,
     savedSearches,
     tagManagerOpen,
-    tagPickerIds,
-    albumPickerIds,
+    tagPickerTarget,
+    tagPickerCount,
+    albumPickerTarget,
+    albumPickerCount,
     albumEditor,
     savedQueryOpen,
     savedQueryEditId,
     init,
     refresh,
     reset,
+    markChanged,
     clearError,
     createTag,
     updateTag,
@@ -290,8 +316,10 @@ export const useOrganizeStore = defineStore("organize", () => {
     openTagManager,
     closeTagManager,
     openTagPicker,
+    openTagPickerTarget,
     closeTagPicker,
     openAlbumPicker,
+    openAlbumPickerTarget,
     closeAlbumPicker,
     openAlbumCreate,
     openAlbumEdit,

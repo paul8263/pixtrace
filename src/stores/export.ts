@@ -4,7 +4,9 @@ import { computed, ref } from "vue";
 import {
   cancelExport,
   exportImages,
+  exportImagesTarget,
   pickExportDirectory,
+  type BatchTarget,
   type ExportProgress,
   type ExportResult,
 } from "@/api/backend";
@@ -30,6 +32,8 @@ function saveDirectory(path: string) {
 export const useExportStore = defineStore("export", () => {
   const isOpen = ref(false);
   const ids = ref<number[]>([]);
+  const target = ref<BatchTarget | null>(null);
+  const targetCount = ref(0);
   const outputDir = ref(loadDirectory());
   const scaleMode = ref<"original" | "percent">("original");
   const scalePercent = ref(75);
@@ -41,11 +45,27 @@ export const useExportStore = defineStore("export", () => {
   const progress = ref<ExportProgress | null>(null);
   const result = ref<ExportResult | null>(null);
 
-  const count = computed(() => ids.value.length);
+  const count = computed(() =>
+    target.value ? targetCount.value : ids.value.length,
+  );
 
   function openWithIds(nextIds: number[]) {
     if (busy.value || nextIds.length === 0) return;
+    target.value = null;
+    targetCount.value = 0;
     ids.value = [...nextIds];
+    isOpen.value = true;
+    error.value = null;
+    progress.value = null;
+    result.value = null;
+    canceling.value = false;
+  }
+
+  function openWithTarget(nextTarget: BatchTarget, nextCount: number) {
+    if (busy.value || nextCount <= 0) return;
+    ids.value = [];
+    target.value = nextTarget;
+    targetCount.value = nextCount;
     isOpen.value = true;
     error.value = null;
     progress.value = null;
@@ -72,7 +92,7 @@ export const useExportStore = defineStore("export", () => {
 
   async function start() {
     if (busy.value) return;
-    if (ids.value.length === 0) {
+    if (count.value === 0) {
       error.value = "没有需要导出的图片。";
       return;
     }
@@ -87,7 +107,7 @@ export const useExportStore = defineStore("export", () => {
     result.value = null;
     progress.value = {
       running: true,
-      total: ids.value.length,
+      total: count.value,
       done: 0,
       failed: 0,
       phase: "准备导出",
@@ -99,13 +119,21 @@ export const useExportStore = defineStore("export", () => {
       unlisten = await listen<ExportProgress>("export:progress", (event) => {
         progress.value = event.payload;
       });
-      result.value = await exportImages(
-        ids.value,
-        outputDir.value,
-        effectivePercent(),
-        includeMetadata.value,
-        metadataFormat.value,
-      );
+      result.value = target.value
+        ? await exportImagesTarget(
+            target.value,
+            outputDir.value,
+            effectivePercent(),
+            includeMetadata.value,
+            metadataFormat.value,
+          )
+        : await exportImages(
+            ids.value,
+            outputDir.value,
+            effectivePercent(),
+            includeMetadata.value,
+            metadataFormat.value,
+          );
       saveDirectory(outputDir.value);
     } catch (cause) {
       error.value = String(cause);
@@ -129,6 +157,7 @@ export const useExportStore = defineStore("export", () => {
   return {
     isOpen,
     ids,
+    target,
     count,
     outputDir,
     scaleMode,
@@ -141,6 +170,7 @@ export const useExportStore = defineStore("export", () => {
     progress,
     result,
     openWithIds,
+    openWithTarget,
     close,
     chooseDirectory,
     start,

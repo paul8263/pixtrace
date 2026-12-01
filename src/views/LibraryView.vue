@@ -12,6 +12,7 @@ import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
 import WordCloudView from "@/components/wordcloud/WordCloudView.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import ModalTransition from "@/components/common/ModalTransition.vue";
+import { useBatchStore } from "@/stores/batch";
 import { useCompareStore } from "@/stores/compare";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
@@ -24,6 +25,7 @@ const library = useLibraryStore();
 const organize = useOrganizeStore();
 const selection = useSelectionStore();
 const compare = useCompareStore();
+const batch = useBatchStore();
 const exportStore = useExportStore();
 const listExporting = ref(false);
 const listExportNotice = ref<string | null>(null);
@@ -68,34 +70,48 @@ function requestDeleteFromMenu() {
   }
 }
 
-async function selectedIdsForMenu(): Promise<number[]> {
+function contextBatchTarget() {
   const menu = library.contextMenu;
-  if (!menu) return [];
+  if (!menu) return null;
   library.closeContextMenu();
-  if (selection.count > 0 && selection.isSelected(menu.image.id)) {
-    return library.resolveSelectedIds();
-  }
-  return [menu.image.id];
+  return {
+    image: menu.image,
+    target: library.currentBatchTarget(),
+    count: Math.max(1, selection.count),
+  };
 }
 
-async function exportFromMenu() {
-  const ids = await selectedIdsForMenu();
-  if (ids.length > 0) exportStore.openWithIds(ids);
+function exportFromMenu() {
+  const context = contextBatchTarget();
+  if (context) exportStore.openWithTarget(context.target, context.count);
 }
 
 async function favoriteFromMenu() {
-  const ids = await selectedIdsForMenu();
-  if (ids.length > 0) await organize.toggleFavorite(ids);
+  const context = contextBatchTarget();
+  if (!context) return;
+  if (context.count === 1) {
+    await organize.toggleFavorite([context.image.id]);
+    return;
+  }
+  const result = await batch.setFavorite(context.target, true);
+  if (result) {
+    organize.markChanged();
+    await Promise.all([
+      library.refresh(),
+      library.loadFilterOptions(),
+      organize.refresh(),
+    ]);
+  }
 }
 
-async function tagFromMenu() {
-  const ids = await selectedIdsForMenu();
-  if (ids.length > 0) organize.openTagPicker(ids);
+function tagFromMenu() {
+  const context = contextBatchTarget();
+  if (context) organize.openTagPickerTarget(context.target, context.count);
 }
 
-async function albumFromMenu() {
-  const ids = await selectedIdsForMenu();
-  if (ids.length > 0) organize.openAlbumPicker(ids);
+function albumFromMenu() {
+  const context = contextBatchTarget();
+  if (context) organize.openAlbumPickerTarget(context.target, context.count);
 }
 
 async function exportResultList() {

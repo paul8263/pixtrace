@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod commands;
 pub mod export;
 pub mod image_actions;
@@ -63,12 +64,25 @@ pub fn run() {
             commands::get_index_progress,
             commands::cancel_indexing,
             export::export_images,
+            export::export_images_target,
             export::export_metadata,
             export::cancel_export,
             image_actions::copy_text,
             image_actions::copy_image,
             image_actions::reveal_image,
             image_actions::export_contact_sheet,
+            batch::get_batch_progress,
+            batch::cancel_batch,
+            batch::batch_set_rating,
+            batch::batch_set_tags,
+            batch::batch_set_favorite,
+            batch::batch_add_to_album,
+            batch::batch_remove_from_album,
+            batch::batch_delete,
+            batch::batch_move,
+            batch::preview_batch_rename,
+            batch::batch_rename,
+            batch::undo_last_batch,
             wordcloud::get_prompt_word_frequencies,
             wordcloud::expand_prompt_terms,
             wordcloud::suggest_prompt_terms,

@@ -1,37 +1,54 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { useBatchStore } from "@/stores/batch";
+import { useGroupsStore } from "@/stores/groups";
+import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
 
 const organize = useOrganizeStore();
-const ids = ref([...(organize.albumPickerIds ?? [])]);
+const library = useLibraryStore();
+const batch = useBatchStore();
+const groups = useGroupsStore();
+const target = ref(organize.albumPickerTarget);
+const count = organize.albumPickerCount;
 const newName = ref("");
 const busy = ref(false);
 const localError = ref<string | null>(null);
-const count = computed(() => ids.value.length);
+
+async function refreshAfterChange() {
+  organize.closeAlbumPicker();
+  organize.markChanged();
+  await Promise.all([
+    organize.refresh(),
+    library.refresh(),
+    library.loadFilterOptions(),
+    groups.refresh(),
+  ]);
+}
 
 async function addTo(albumId: number) {
-  if (ids.value.length === 0 || busy.value) return;
+  if (!target.value || busy.value) return;
   busy.value = true;
   localError.value = null;
-  const ok = await organize.addToAlbum(ids.value, albumId);
+  const result = await batch.addToAlbum(target.value, albumId);
   busy.value = false;
-  if (ok) organize.closeAlbumPicker();
-  else localError.value = organize.error;
+  if (result) await refreshAfterChange();
+  else localError.value = batch.error;
 }
 
 async function removeFrom(albumId: number) {
-  if (ids.value.length === 0 || busy.value) return;
+  if (!target.value || busy.value) return;
   busy.value = true;
   localError.value = null;
-  const ok = await organize.removeFromAlbum(ids.value, albumId);
+  const result = await batch.removeFromAlbum(target.value, albumId);
   busy.value = false;
-  if (ok) organize.closeAlbumPicker();
-  else localError.value = organize.error;
+  if (result) await refreshAfterChange();
+  else localError.value = batch.error;
 }
 
 async function createAndAdd() {
   const name = newName.value.trim();
-  if (!name || ids.value.length === 0 || busy.value) return;
+  if (!name || !target.value || busy.value) return;
   busy.value = true;
   localError.value = null;
   const created = await organize.createAlbum(name);
@@ -46,10 +63,10 @@ async function createAndAdd() {
     localError.value = "相册已创建，但未能加入图片。";
     return;
   }
-  const ok = await organize.addToAlbum(ids.value, album.id);
+  const result = await batch.addToAlbum(target.value, album.id);
   busy.value = false;
-  if (ok) organize.closeAlbumPicker();
-  else localError.value = organize.error;
+  if (result) await refreshAfterChange();
+  else localError.value = batch.error;
 }
 
 function close() {

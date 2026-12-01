@@ -16,6 +16,7 @@ use rusqlite::params_from_iter;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::batch::{self, BatchTarget};
 use crate::commands::AppState;
 use crate::protocol::resolve_under_root;
 
@@ -168,6 +169,40 @@ impl Exporter {
             }
         }
     }
+}
+
+#[tauri::command]
+pub async fn export_images_target(
+    app: AppHandle,
+    target: BatchTarget,
+    output_dir: String,
+    scale_percent: u32,
+    include_metadata: bool,
+    metadata_format: String,
+) -> Result<ExportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ids = {
+            let state = app.state::<AppState>();
+            let workspace = state
+                .workspace
+                .lock()
+                .map_err(|_| "工作区状态锁已损坏".to_string())?;
+            let Some(workspace) = workspace.as_ref() else {
+                return Err("尚未打开工作目录".to_string());
+            };
+            batch::resolve_target_ids(&workspace.db, &target).map_err(|error| error.to_string())?
+        };
+        export_images_impl(
+            &app,
+            ids,
+            PathBuf::from(output_dir),
+            scale_percent,
+            include_metadata,
+            metadata_format,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

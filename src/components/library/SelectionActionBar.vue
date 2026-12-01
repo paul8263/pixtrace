@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { exportContactSheet, pickSaveFile } from "@/api/backend";
+import { useBatchStore } from "@/stores/batch";
 import { useExportStore } from "@/stores/export";
+import { useGroupsStore } from "@/stores/groups";
 import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
 import { useSelectionStore } from "@/stores/selection";
 
 const library = useLibraryStore();
 const organize = useOrganizeStore();
+const batch = useBatchStore();
+const groups = useGroupsStore();
 const selection = useSelectionStore();
 const exportStore = useExportStore();
 
@@ -31,24 +35,49 @@ const contactSheetHint = computed(() => {
   return "生成 PNG 联系表";
 });
 
-async function tagSelection() {
-  const ids = await library.resolveSelectedIds();
-  if (ids.length > 0) organize.openTagPicker(ids);
+async function refreshAfterBatch() {
+  await Promise.all([
+    library.refresh(),
+    library.loadFilterOptions(),
+    organize.refresh(),
+    groups.refresh(),
+  ]);
 }
 
-async function addSelectionToAlbum() {
-  const ids = await library.resolveSelectedIds();
-  if (ids.length > 0) organize.openAlbumPicker(ids);
+function tagSelection() {
+  organize.openTagPickerTarget(library.currentBatchTarget(), selection.count);
+}
+
+function addSelectionToAlbum() {
+  organize.openAlbumPickerTarget(library.currentBatchTarget(), selection.count);
 }
 
 async function favoriteSelection() {
-  const ids = await library.resolveSelectedIds();
-  if (ids.length > 0) await organize.setFavorite(ids, true);
+  const result = await batch.setFavorite(library.currentBatchTarget(), true);
+  if (result) {
+    organize.markChanged();
+    await refreshAfterBatch();
+  }
 }
 
-async function exportSelection() {
-  const ids = await library.resolveSelectedIds();
-  if (ids.length > 0) exportStore.openWithIds(ids);
+function exportSelection() {
+  exportStore.openWithTarget(library.currentBatchTarget(), selection.count);
+}
+
+async function setBatchRating(stars: number | null) {
+  closeMenu();
+  const result = await batch.setRating(library.currentBatchTarget(), stars);
+  if (result) await refreshAfterBatch();
+}
+
+function openMoveDialog() {
+  closeMenu();
+  batch.openMove(library.currentBatchTarget(), selection.count);
+}
+
+function openRenameDialog() {
+  closeMenu();
+  batch.openRename(library.currentBatchTarget(), selection.count);
 }
 
 async function makeContactSheet() {
@@ -213,6 +242,27 @@ onBeforeUnmount(() => {
         role="menu"
         aria-label="更多图片操作"
       >
+        <div class="selection-more-rating" role="group" aria-label="批量评级">
+          <span>评级</span>
+          <button
+            v-for="stars in 5"
+            :key="stars"
+            class="selection-rating-star"
+            type="button"
+            :title="`设置为 ${stars} 星`"
+            @click="setBatchRating(stars)"
+          >
+            ★
+          </button>
+          <button
+            class="selection-rating-clear"
+            type="button"
+            @click="setBatchRating(null)"
+          >
+            清除
+          </button>
+        </div>
+        <div class="selection-more-separator" role="separator" />
         <button
           class="selection-more-item"
           type="button"
@@ -220,6 +270,22 @@ onBeforeUnmount(() => {
           @click="run(addSelectionToAlbum)"
         >
           加入相册…
+        </button>
+        <button
+          class="selection-more-item"
+          type="button"
+          role="menuitem"
+          @click="openMoveDialog"
+        >
+          移动到…
+        </button>
+        <button
+          class="selection-more-item"
+          type="button"
+          role="menuitem"
+          @click="openRenameDialog"
+        >
+          重命名…
         </button>
         <button
           class="selection-more-item"

@@ -189,6 +189,20 @@ pub fn export_all(conn: &Connection, root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn export_tags(conn: &Connection, root: &Path) -> Result<()> {
+    for (path, bytes) in snapshot_payloads(conn, root, SnapshotKind::Tags)? {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(())
+}
+
+pub fn export_collections(conn: &Connection, root: &Path) -> Result<()> {
+    for (path, bytes) in snapshot_payloads(conn, root, SnapshotKind::Collections)? {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(())
+}
+
 pub fn image_organize_by_rel_path(conn: &Connection, rel_path: &str) -> Result<ImageOrganize> {
     let tags = tags_for_rel_path(conn, rel_path)?;
     let favorite = conn

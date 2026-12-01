@@ -14,10 +14,10 @@ const organize = useOrganizeStore();
   <ModalTransition :show="organize.tagManagerOpen">
     <TagManagerDialog />
   </ModalTransition>
-  <ModalTransition :show="organize.tagPickerIds !== null">
+  <ModalTransition :show="organize.tagPickerTarget !== null">
     <TagPickerDialog />
   </ModalTransition>
-  <ModalTransition :show="organize.albumPickerIds !== null">
+  <ModalTransition :show="organize.albumPickerTarget !== null">
     <AlbumPickerDialog />
   </ModalTransition>
   <ModalTransition :show="organize.albumEditor !== null">

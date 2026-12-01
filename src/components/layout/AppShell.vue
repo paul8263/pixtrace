@@ -6,9 +6,12 @@ import FilterSidebar from "./FilterSidebar.vue";
 import StatusBar from "./StatusBar.vue";
 import SettingsOverlay from "./SettingsOverlay.vue";
 import OrganizeOverlays from "@/components/organize/OrganizeOverlays.vue";
+import BatchOverlays from "@/components/batch/BatchOverlays.vue";
+import BatchStatus from "@/components/batch/BatchStatus.vue";
 import ModalTransition from "@/components/common/ModalTransition.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
+import { useBatchStore } from "@/stores/batch";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { loadWorkspaceState, saveWorkspaceState } from "@/utils/workspaceState";
 
@@ -19,6 +22,7 @@ const SIDEBAR_KEY = "pixtrace.sidebarWidth";
 const store = useWorkspaceStore();
 const library = useLibraryStore();
 const organize = useOrganizeStore();
+const batch = useBatchStore();
 const dismissedWarning = ref<string | null>(null);
 const sidebarWidth = ref(loadSidebarWidth());
 const sidebarResizing = ref(false);
@@ -168,10 +172,12 @@ watch(
 onMounted(() => {
   void store.init();
   void library.init();
+  void batch.init();
   window.addEventListener("resize", onWindowResize);
 });
 
 onBeforeUnmount(() => {
+  batch.dispose();
   window.removeEventListener("resize", onWindowResize);
   document.body.classList.remove("sidebar-resizing");
 });
@@ -220,5 +226,7 @@ onBeforeUnmount(() => {
       <SettingsOverlay />
     </ModalTransition>
     <OrganizeOverlays />
+    <BatchOverlays />
+    <BatchStatus />
   </div>
 </template>
