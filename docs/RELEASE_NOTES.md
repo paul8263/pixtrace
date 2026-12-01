@@ -74,6 +74,6 @@ v0.2.0 在 0.1.0 基础上补齐了 JPEG / WebP 元数据、字段检索、复�
 ## 下载与校验
 
 - 便携版：`PixTrace-0.2.0-portable-x64.zip`（7.8 MB）
-- SHA-256：`f590cbdd3621c6004a0aa226f0a4a7a0b047a44b493fa18f53c9b2e6c56b3bd8`
+- SHA-256：`e0d6082c88ac453d40c97b253a624febf4dfe46f0b53d6245746d157ebb96398`
 
 系统要求：Windows 10/11，需 Microsoft Edge WebView2 Runtime。

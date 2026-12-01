@@ -334,12 +334,19 @@ function onEditorKeydown(event: KeyboardEvent) {
     event.preventDefault();
     cancelEditing();
   } else if (
-    event.key === "Backspace" &&
-    editingText.value === "" &&
+    (event.key === "Backspace" || event.key === "Delete") &&
     editingIndex.value !== null
   ) {
-    event.preventDefault();
-    removeToken(editingIndex.value);
+    const editor = editorRef.value;
+    const fullSelection =
+      editor !== null &&
+      editingText.value.length > 0 &&
+      editor.selectionStart === 0 &&
+      editor.selectionEnd === editingText.value.length;
+    if (editingText.value === "" || fullSelection) {
+      event.preventDefault();
+      removeToken(editingIndex.value);
+    }
   }
 }
 
@@ -392,11 +399,7 @@ function onMainKeydown(event: KeyboardEvent) {
     tokens.value.length > 0
   ) {
     event.preventDefault();
-    if (event.shiftKey) {
-      startEditing(tokens.value.length - 1);
-    } else {
-      removeToken(tokens.value.length - 1);
-    }
+    startEditing(tokens.value.length - 1);
     return;
   }
   if (event.key === "Escape") {
