@@ -36,7 +36,7 @@ function loadThreshold(): number {
 }
 
 export const useDuplicatesStore = defineStore("duplicates", () => {
-  const tab = ref<DuplicateTab>("exact");
+  const tab = ref<DuplicateTab>("similar");
   const threshold = ref(loadThreshold());
   const groups = ref<DuplicateGroup[]>([]);
   const total = ref(0);

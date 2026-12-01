@@ -4837,3 +4837,14 @@ body.diff-resizing {
 .duplicate-item-keep:hover {
   text-decoration: underline;
 }
+
+.duplicate-item-rating {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 2;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(15, 16, 18, 0.68);
+  pointer-events: none;
+}

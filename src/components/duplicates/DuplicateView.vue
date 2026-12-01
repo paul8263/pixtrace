@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { formatBytes, thumbUrlFor, type DuplicateGroup, type DuplicateItem } from "@/api/backend";
+import RatingStars from "@/components/common/RatingStars.vue";
 import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
 import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import { useBatchStore } from "@/stores/batch";
@@ -22,9 +23,9 @@ const menu = ref<{ item: DuplicateItem; x: number; y: number } | null>(null);
 
 const base = computed(() => workspace.appInfo?.protocolBase ?? "");
 const tabs: { key: DuplicateTab; label: string }[] = [
-  { key: "exact", label: "精确重复" },
   { key: "similar", label: "近似重复" },
   { key: "variant", label: "提示词变体" },
+  { key: "exact", label: "精确重复" },
 ];
 const summaryText = computed(() => {
   const summary = duplicates.summary;
@@ -337,6 +338,9 @@ onMounted(() => {
             <span>{{ item.relPath }}</span>
             <small v-if="item.distance !== null">距离 {{ item.distance }}</small>
           </button>
+          <div class="duplicate-item-rating">
+            <RatingStars :model-value="item.stars" readonly small />
+          </div>
           <label class="duplicate-item-select" @click.stop>
             <input
               type="checkbox"
@@ -439,6 +443,9 @@ onMounted(() => {
                 <template v-else>{{ item.stars ?? 0 }} ★</template>
               </small>
             </button>
+            <div class="duplicate-item-rating">
+              <RatingStars :model-value="item.stars" readonly small />
+            </div>
             <label class="duplicate-item-select" @click.stop>
               <input
                 type="checkbox"
