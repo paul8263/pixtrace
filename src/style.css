@@ -12,6 +12,11 @@
   --accent: #7cc4ff;
   --accent-strong: #4aa8f0;
   --accent-soft: rgba(124, 196, 255, 0.12);
+  --cloud-teal: #45b8a6;
+  --cloud-amber: #d9a441;
+  --cloud-violet: #a78bfa;
+  --cloud-rose: #e083a2;
+  --cloud-blue: #6baed6;
   --danger: #ff6b6b;
   --success: #5dd39e;
   --warning: #f5c451;
@@ -38,6 +43,11 @@
     --accent: #1f7fd0;
     --accent-strong: #1468b3;
     --accent-soft: rgba(31, 127, 208, 0.1);
+    --cloud-teal: #1f7a6e;
+    --cloud-amber: #9a5a13;
+    --cloud-violet: #6d3fc4;
+    --cloud-rose: #a83a5a;
+    --cloud-blue: #2f6f93;
     --shadow: 0 12px 40px rgba(30, 40, 60, 0.12);
   }
 }
@@ -3593,4 +3603,185 @@ body.diff-resizing {
   color: var(--text);
   font-size: 12px;
   outline: none;
+}
+
+/* Prompt word cloud */
+
+.wordcloud-view {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.wordcloud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.wordcloud-canvas {
+  flex: 1;
+  min-height: 240px;
+  margin: 0 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.wordcloud-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.wordcloud-word {
+  cursor: pointer;
+  font-weight: 600;
+  transition: opacity 120ms ease;
+}
+
+.wordcloud-word:hover,
+.wordcloud-word:focus-visible {
+  opacity: 0.68;
+  outline: none;
+}
+
+.wordcloud-word.included {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.wordcloud-word.excluded {
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+}
+
+.wordcloud-top-list {
+  flex: none;
+  margin: 12px 18px 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.wordcloud-top-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 132px;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.wordcloud-top-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wordcloud-top-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wordcloud-top-item small {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.wordcloud-top-item:hover,
+.wordcloud-top-item:focus-visible {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text);
+  outline: none;
+}
+
+.wordcloud-top-item.included {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.wordcloud-top-item.excluded {
+  border-color: rgba(255, 107, 107, 0.4);
+  background: rgba(255, 107, 107, 0.08);
+  color: var(--danger);
+}
+
+.wordcloud-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  z-index: 4;
+  margin: 0;
+  padding: 6px 12px;
+  transform: translateX(-50%);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+
+.wordcloud-settings {
+  width: min(560px, 100%);
+}
+
+.wordcloud-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 16px;
+}
+
+.wordcloud-stop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.wordcloud-stop-words {
+  width: 100%;
+  min-height: 150px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.wordcloud-stop-words:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.wordcloud-settings-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+}
+
+.wordcloud-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }

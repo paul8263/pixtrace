@@ -37,6 +37,7 @@ const allActive = computed(
     !library.isSearching,
 );
 const groupsActive = computed(() => library.viewMode === "groups");
+const wordCloudActive = computed(() => library.viewMode === "wordcloud");
 
 const modelValue = computed({
   get: () => library.model ?? "",
@@ -71,6 +72,11 @@ function showAll() {
 function showGroups() {
   goLibrary();
   library.showGroups();
+}
+
+function showWordCloud() {
+  goLibrary();
+  library.showWordCloud();
 }
 
 function showUnrated() {
@@ -177,6 +183,14 @@ function dateValue(event: Event): string | null {
       >
         <span>提示词分组</span>
         <span v-if="groups.total" class="nav-count">{{ groups.total }}</span>
+      </button>
+      <button
+        class="nav-item"
+        :class="{ active: wordCloudActive }"
+        type="button"
+        @click="showWordCloud"
+      >
+        <span>提示词词云</span>
       </button>
     </div>
 

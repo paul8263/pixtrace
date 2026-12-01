@@ -12,6 +12,7 @@ pub mod scanner;
 pub mod settings;
 pub mod thumbs;
 pub mod watcher;
+pub mod wordcloud;
 
 use commands::AppState;
 use paths::{Mode, Paths};
@@ -67,6 +68,8 @@ pub fn run() {
             image_actions::copy_image,
             image_actions::reveal_image,
             image_actions::export_contact_sheet,
+            wordcloud::get_prompt_word_frequencies,
+            wordcloud::expand_prompt_terms,
         ])
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();
