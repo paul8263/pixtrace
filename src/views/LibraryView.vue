@@ -59,35 +59,43 @@ function openContextImage() {
 
 function requestDeleteFromMenu() {
   const menu = library.contextMenu;
-  if (menu) library.requestDelete(menu.image);
-}
-
-function exportFromMenu() {
-  const menu = library.contextMenu;
   if (!menu) return;
   library.closeContextMenu();
-  exportStore.openWithIds([menu.image.id]);
+  if (selection.count > 0 && selection.isSelected(menu.image.id)) {
+    library.requestDeleteSelection();
+  } else {
+    library.requestDelete(menu.image);
+  }
 }
 
-function favoriteFromMenu() {
+async function selectedIdsForMenu(): Promise<number[]> {
   const menu = library.contextMenu;
-  if (!menu) return;
+  if (!menu) return [];
   library.closeContextMenu();
-  void organize.toggleFavorite([menu.image.id]);
+  if (selection.count > 0 && selection.isSelected(menu.image.id)) {
+    return library.resolveSelectedIds();
+  }
+  return [menu.image.id];
 }
 
-function tagFromMenu() {
-  const menu = library.contextMenu;
-  if (!menu) return;
-  library.closeContextMenu();
-  organize.openTagPicker([menu.image.id]);
+async function exportFromMenu() {
+  const ids = await selectedIdsForMenu();
+  if (ids.length > 0) exportStore.openWithIds(ids);
 }
 
-function albumFromMenu() {
-  const menu = library.contextMenu;
-  if (!menu) return;
-  library.closeContextMenu();
-  organize.openAlbumPicker([menu.image.id]);
+async function favoriteFromMenu() {
+  const ids = await selectedIdsForMenu();
+  if (ids.length > 0) await organize.toggleFavorite(ids);
+}
+
+async function tagFromMenu() {
+  const ids = await selectedIdsForMenu();
+  if (ids.length > 0) organize.openTagPicker(ids);
+}
+
+async function albumFromMenu() {
+  const ids = await selectedIdsForMenu();
+  if (ids.length > 0) organize.openAlbumPicker(ids);
 }
 
 async function exportResultList() {
@@ -278,6 +286,7 @@ async function exportResultList() {
       :image="library.contextMenu.image"
       :x="library.contextMenu.x"
       :y="library.contextMenu.y"
+      :selected-count="selection.count"
       @open="openContextImage"
       @favorite="favoriteFromMenu"
       @tag="tagFromMenu"

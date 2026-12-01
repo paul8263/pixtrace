@@ -222,6 +222,9 @@ function openContextMenu(
   index: number,
   event: MouseEvent,
 ) {
+  if (!selection.isSelected(image.id)) {
+    selection.set([image.id]);
+  }
   library.openContextMenu(image, index, event.clientX, event.clientY);
 }
 </script>

@@ -2,11 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { ImageSummary } from "@/api/backend";
 
-const props = defineProps<{
-  image: ImageSummary;
-  x: number;
-  y: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    image: ImageSummary;
+    x: number;
+    y: number;
+    selectedCount?: number;
+  }>(),
+  { selectedCount: 1 },
+);
 
 const emit = defineEmits<{
   (event: "open"): void;
@@ -19,6 +23,8 @@ const emit = defineEmits<{
 }>();
 
 const firstItem = ref<HTMLButtonElement | null>(null);
+const count = computed(() => Math.max(1, props.selectedCount));
+const multiple = computed(() => count.value > 1);
 
 const position = computed(() => ({
   left: `${Math.max(8, Math.min(props.x, window.innerWidth - 232))}px`,
@@ -57,7 +63,7 @@ onBeforeUnmount(() => {
       @contextmenu.prevent
     >
       <div class="context-menu-title" :title="image.relPath">
-        {{ image.relPath }}
+        {{ multiple ? `已选 ${count} 张图片` : image.relPath }}
       </div>
       <button
         ref="firstItem"
@@ -74,7 +80,7 @@ onBeforeUnmount(() => {
         role="menuitem"
         @click="emit('favorite')"
       >
-        收藏 / 取消收藏
+        {{ multiple ? `收藏 ${count} 张` : "收藏 / 取消收藏" }}
       </button>
       <button
         class="context-menu-item"
@@ -98,7 +104,7 @@ onBeforeUnmount(() => {
         role="menuitem"
         @click="emit('export')"
       >
-        导出图片…
+        {{ multiple ? `导出 ${count} 张…` : "导出图片…" }}
       </button>
       <button
         class="context-menu-item danger"
@@ -106,7 +112,7 @@ onBeforeUnmount(() => {
         role="menuitem"
         @click="emit('delete')"
       >
-        删除图片…
+        {{ multiple ? `删除 ${count} 张…` : "删除图片…" }}
       </button>
     </div>
   </div>
