@@ -3774,6 +3774,10 @@ body.diff-resizing {
   outline: none;
 }
 
+.wordcloud-stop-status.warning {
+  color: var(--warning);
+}
+
 .wordcloud-settings-hint {
   margin: 6px 0 0;
   font-size: 11px;

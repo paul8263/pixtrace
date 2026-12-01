@@ -21,11 +21,22 @@ const limit = ref<WordCloudConfig["limit"]>(props.config.limit);
 const minCount = ref(props.config.minCount);
 const hideStopWords = ref(props.config.hideStopWords);
 const stopWordsText = ref(props.config.stopWords.join("\n"));
+const initialStopWords = props.config.stopWords.join("\n");
 
 const lineCount = computed(
   () => stopWordsText.value.split(/\r?\n/).filter((line) => line.trim()).length,
 );
+const hasStopWords = computed(() => stopWordsText.value.trim().length > 0);
 const previewCount = ref(0);
+const stopStatus = computed(() => {
+  if (!hasStopWords.value) {
+    return `${lineCount.value} 行 · 将过滤 0 个词`;
+  }
+  if (!hideStopWords.value) {
+    return `${lineCount.value} 行 · 已填写但未启用过滤`;
+  }
+  return `${lineCount.value} 行 · 将过滤 ${previewCount.value} 个词`;
+});
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 
 function schedulePreview() {
@@ -44,7 +55,20 @@ function schedulePreview() {
   }, 250);
 }
 
-watch(stopWordsText, schedulePreview, { immediate: true });
+watch(
+  stopWordsText,
+  () => {
+    // Editing the list means the user expects those words to be hidden.
+    if (
+      hasStopWords.value &&
+      stopWordsText.value.trim() !== initialStopWords.trim()
+    ) {
+      hideStopWords.value = true;
+    }
+    schedulePreview();
+  },
+  { immediate: true },
+);
 
 function loadRecommended() {
   const recommended = RECOMMENDED_STOP_WORDS.join("\n");
@@ -144,8 +168,11 @@ onBeforeUnmount(() => {
         <div class="filter-field">
           <div class="wordcloud-stop-head">
             <span class="filter-label">常见词列表</span>
-            <span class="muted">
-              {{ lineCount }} 行 · 将过滤 {{ previewCount }} 个词
+            <span
+              class="muted wordcloud-stop-status"
+              :class="{ warning: hasStopWords && !hideStopWords }"
+            >
+              {{ stopStatus }}
             </span>
           </div>
           <textarea
@@ -155,7 +182,7 @@ onBeforeUnmount(() => {
             placeholder="每行一个词或短语，例如：&#10;best quality&#10;masterpiece"
           />
           <p class="muted wordcloud-settings-hint">
-            每行按检索分词规则展开后过滤，只影响词云展示，不影响索引与搜索。
+            修改列表会自动开启“隐藏常见词”；每行按检索分词规则展开后过滤，只影响词云展示，不影响索引与搜索。
           </p>
         </div>
 
