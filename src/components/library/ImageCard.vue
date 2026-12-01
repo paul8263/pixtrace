@@ -29,6 +29,14 @@ const url = computed(() =>
   ),
 );
 
+function onOpen(event: MouseEvent) {
+  if (event.ctrlKey || event.metaKey) {
+    emit("toggle-select");
+    return;
+  }
+  emit("open");
+}
+
 const statusLabel = computed(() => {
   switch (props.image.parseStatus) {
     case "error":
@@ -53,7 +61,7 @@ const statusLabel = computed(() => {
       class="image-card-open"
       type="button"
       :title="image.relPath"
-      @click="emit('open')"
+      @click="onOpen"
     >
       <img
         v-if="!failed"
