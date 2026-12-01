@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { exportContactSheet, pickSaveFile } from "@/api/backend";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
@@ -9,6 +10,26 @@ const library = useLibraryStore();
 const organize = useOrganizeStore();
 const selection = useSelectionStore();
 const exportStore = useExportStore();
+
+const moreOpen = ref(false);
+const moreButton = ref<HTMLButtonElement | null>(null);
+const moreMenu = ref<HTMLDivElement | null>(null);
+const moreRoot = ref<HTMLDivElement | null>(null);
+
+const compareHint = computed(() => {
+  if (selection.count < 2) return "至少选择 2 张可对比";
+  if (selection.count > 4) return "对比最多 4 张";
+  return "对比选中图片";
+});
+
+const contactSheetDisabled = computed(
+  () => selection.count < 2 || selection.count > 24,
+);
+const contactSheetHint = computed(() => {
+  if (selection.count < 2) return "至少选择 2 张";
+  if (selection.count > 24) return "最多 24 张";
+  return "生成 PNG 联系表";
+});
 
 async function tagSelection() {
   const ids = await library.resolveSelectedIds();
@@ -48,24 +69,121 @@ async function makeContactSheet() {
     library.setActionNotice(`生成联系表失败：${String(cause)}`);
   }
 }
+
+function enabledMenuItems(): HTMLButtonElement[] {
+  if (!moreMenu.value) return [];
+  return [
+    ...moreMenu.value.querySelectorAll<HTMLButtonElement>(
+      ".selection-more-item:not(:disabled)",
+    ),
+  ];
+}
+
+function focusMenuItem(index: number) {
+  const items = enabledMenuItems();
+  if (items.length === 0) return;
+  const normalized = (index + items.length) % items.length;
+  items[normalized]?.focus();
+}
+
+async function openMenu() {
+  if (moreOpen.value) return;
+  moreOpen.value = true;
+  await nextTick();
+  focusMenuItem(0);
+}
+
+function closeMenu(refocus = false) {
+  if (!moreOpen.value) return;
+  moreOpen.value = false;
+  if (refocus) {
+    void nextTick(() => moreButton.value?.focus());
+  }
+}
+
+function toggleMenu() {
+  if (moreOpen.value) closeMenu(true);
+  else void openMenu();
+}
+
+function onMoreKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenu(true);
+    return;
+  }
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const items = enabledMenuItems();
+  if (items.length === 0) return;
+  const current = items.indexOf(document.activeElement as HTMLButtonElement);
+  const next =
+    event.key === "ArrowDown"
+      ? current < 0
+        ? 0
+        : (current + 1) % items.length
+      : current <= 0
+        ? items.length - 1
+        : current - 1;
+  items[next]?.focus();
+}
+
+function run(action: () => void | Promise<void>) {
+  closeMenu();
+  void action();
+}
+
+function requestDelete() {
+  closeMenu();
+  library.requestDeleteSelection();
+}
+
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!moreOpen.value) return;
+  const target = event.target as Node | null;
+  if (target && moreRoot.value?.contains(target)) return;
+  closeMenu();
+}
+
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && moreOpen.value) {
+    event.preventDefault();
+    closeMenu(true);
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onDocumentPointerDown);
+  document.addEventListener("keydown", onDocumentKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onDocumentPointerDown);
+  document.removeEventListener("keydown", onDocumentKeydown);
+});
 </script>
 
 <template>
   <div v-if="selection.count > 0" class="selection-bar">
-    <span class="selection-count">
-      已选 {{ selection.count.toLocaleString() }} 张
-    </span>
-    <span v-if="selection.count > 4" class="selection-hint">
-      对比最多 4 张
-    </span>
-    <span v-else-if="selection.count < 2" class="selection-hint">
-      至少选择 2 张可对比
-    </span>
+    <div class="selection-summary">
+      <span class="selection-count">
+        已选 {{ selection.count.toLocaleString() }} 张
+      </span>
+      <span v-if="selection.count > 4" class="selection-hint">
+        对比最多 4 张
+      </span>
+      <span v-else-if="selection.count < 2" class="selection-hint">
+        至少选择 2 张可对比
+      </span>
+    </div>
     <span class="selection-spacer" />
     <button
       class="button primary"
       type="button"
       :disabled="!selection.canCompare"
+      :title="compareHint"
+      :aria-label="compareHint"
       @click="library.openCompareSelection()"
     >
       对比
@@ -76,27 +194,63 @@ async function makeContactSheet() {
     <button class="button ghost" type="button" @click="tagSelection">
       标签…
     </button>
-    <button class="button ghost" type="button" @click="addSelectionToAlbum">
-      加入相册…
-    </button>
-    <button class="button ghost" type="button" @click="exportSelection">
-      导出选中…
-    </button>
-    <button
-      class="button ghost"
-      type="button"
-      :disabled="selection.count < 2 || selection.count > 24"
-      @click="makeContactSheet"
-    >
-      联系表…
-    </button>
-    <button
-      class="button danger"
-      type="button"
-      @click="library.requestDeleteSelection()"
-    >
-      删除选中…
-    </button>
+    <div ref="moreRoot" class="selection-more" @keydown="onMoreKeydown">
+      <button
+        ref="moreButton"
+        class="button ghost selection-more-button"
+        type="button"
+        aria-haspopup="menu"
+        :aria-expanded="moreOpen"
+        @click="toggleMenu"
+        @keydown.down.prevent="openMenu"
+      >
+        更多…
+      </button>
+      <div
+        v-if="moreOpen"
+        ref="moreMenu"
+        class="selection-more-menu"
+        role="menu"
+        aria-label="更多图片操作"
+      >
+        <button
+          class="selection-more-item"
+          type="button"
+          role="menuitem"
+          @click="run(addSelectionToAlbum)"
+        >
+          加入相册…
+        </button>
+        <button
+          class="selection-more-item"
+          type="button"
+          role="menuitem"
+          @click="run(exportSelection)"
+        >
+          导出选中…
+        </button>
+        <button
+          class="selection-more-item"
+          type="button"
+          role="menuitem"
+          :disabled="contactSheetDisabled"
+          :title="contactSheetHint"
+          @click="run(makeContactSheet)"
+        >
+          <span>联系表…</span>
+          <small>{{ contactSheetHint }}</small>
+        </button>
+        <div class="selection-more-separator" role="separator" />
+        <button
+          class="selection-more-item danger"
+          type="button"
+          role="menuitem"
+          @click="requestDelete"
+        >
+          删除选中…
+        </button>
+      </div>
+    </div>
     <button class="button ghost" type="button" @click="selection.clear()">
       取消
     </button>
