@@ -56,11 +56,6 @@ export const useExportStore = defineStore("export", () => {
   function close() {
     if (busy.value) return;
     isOpen.value = false;
-    ids.value = [];
-    error.value = null;
-    progress.value = null;
-    result.value = null;
-    canceling.value = false;
   }
 
   async function chooseDirectory() {

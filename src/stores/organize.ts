@@ -246,7 +246,6 @@ export const useOrganizeStore = defineStore("organize", () => {
 
   function closeSavedQuery() {
     savedQueryOpen.value = false;
-    savedQueryEditId.value = null;
   }
 
   function tagById(id: number): TagInfo | undefined {

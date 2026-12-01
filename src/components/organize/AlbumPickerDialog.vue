@@ -3,28 +3,27 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useOrganizeStore } from "@/stores/organize";
 
 const organize = useOrganizeStore();
+const ids = ref([...(organize.albumPickerIds ?? [])]);
 const newName = ref("");
 const busy = ref(false);
 const localError = ref<string | null>(null);
-const count = computed(() => organize.albumPickerIds?.length ?? 0);
+const count = computed(() => ids.value.length);
 
 async function addTo(albumId: number) {
-  const ids = organize.albumPickerIds;
-  if (!ids || busy.value) return;
+  if (ids.value.length === 0 || busy.value) return;
   busy.value = true;
   localError.value = null;
-  const ok = await organize.addToAlbum(ids, albumId);
+  const ok = await organize.addToAlbum(ids.value, albumId);
   busy.value = false;
   if (ok) organize.closeAlbumPicker();
   else localError.value = organize.error;
 }
 
 async function removeFrom(albumId: number) {
-  const ids = organize.albumPickerIds;
-  if (!ids || busy.value) return;
+  if (ids.value.length === 0 || busy.value) return;
   busy.value = true;
   localError.value = null;
-  const ok = await organize.removeFromAlbum(ids, albumId);
+  const ok = await organize.removeFromAlbum(ids.value, albumId);
   busy.value = false;
   if (ok) organize.closeAlbumPicker();
   else localError.value = organize.error;
@@ -32,8 +31,7 @@ async function removeFrom(albumId: number) {
 
 async function createAndAdd() {
   const name = newName.value.trim();
-  const ids = organize.albumPickerIds;
-  if (!name || !ids || busy.value) return;
+  if (!name || ids.value.length === 0 || busy.value) return;
   busy.value = true;
   localError.value = null;
   const created = await organize.createAlbum(name);
@@ -48,7 +46,7 @@ async function createAndAdd() {
     localError.value = "相册已创建，但未能加入图片。";
     return;
   }
-  const ok = await organize.addToAlbum(ids, album.id);
+  const ok = await organize.addToAlbum(ids.value, album.id);
   busy.value = false;
   if (ok) organize.closeAlbumPicker();
   else localError.value = organize.error;

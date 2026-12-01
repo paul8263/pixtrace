@@ -4187,3 +4187,79 @@ body.diff-resizing {
 .album-edit-dialog {
   width: min(460px, 100%);
 }
+
+/* Windows-style modal enter/leave */
+
+.modal-enter-active .settings-backdrop,
+.modal-leave-active .settings-backdrop,
+.modal-enter-active .about-backdrop,
+.modal-leave-active .about-backdrop,
+.modal-enter-active .delete-backdrop,
+.modal-leave-active .delete-backdrop,
+.modal-enter-active .export-backdrop,
+.modal-leave-active .export-backdrop {
+  transition: opacity 160ms ease;
+}
+
+.modal-enter-from .settings-backdrop,
+.modal-leave-to .settings-backdrop,
+.modal-enter-from .about-backdrop,
+.modal-leave-to .about-backdrop,
+.modal-enter-from .delete-backdrop,
+.modal-leave-to .delete-backdrop,
+.modal-enter-from .export-backdrop,
+.modal-leave-to .export-backdrop {
+  opacity: 0;
+}
+
+.modal-enter-active .settings-panel,
+.modal-leave-active .settings-panel,
+.modal-enter-active .about-panel,
+.modal-leave-active .about-panel,
+.modal-enter-active .delete-dialog,
+.modal-leave-active .delete-dialog,
+.modal-enter-active .export-dialog,
+.modal-leave-active .export-dialog {
+  transform-origin: center;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 180ms ease;
+  will-change: transform, opacity;
+}
+
+.modal-enter-from .settings-panel,
+.modal-leave-to .settings-panel,
+.modal-enter-from .about-panel,
+.modal-leave-to .about-panel,
+.modal-enter-from .delete-dialog,
+.modal-leave-to .delete-dialog,
+.modal-enter-from .export-dialog,
+.modal-leave-to .export-dialog {
+  transform: scale(0.94);
+  opacity: 0;
+}
+
+.modal-leave-active {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-enter-active .settings-backdrop,
+  .modal-leave-active .settings-backdrop,
+  .modal-enter-active .about-backdrop,
+  .modal-leave-active .about-backdrop,
+  .modal-enter-active .delete-backdrop,
+  .modal-leave-active .delete-backdrop,
+  .modal-enter-active .export-backdrop,
+  .modal-leave-active .export-backdrop,
+  .modal-enter-active .settings-panel,
+  .modal-leave-active .settings-panel,
+  .modal-enter-active .about-panel,
+  .modal-leave-active .about-panel,
+  .modal-enter-active .delete-dialog,
+  .modal-leave-active .delete-dialog,
+  .modal-enter-active .export-dialog,
+  .modal-leave-active .export-dialog {
+    transition: none;
+  }
+}

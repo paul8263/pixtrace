@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import ProtocolCheck from "@/components/common/ProtocolCheck.vue";
+import ModalTransition from "@/components/common/ModalTransition.vue";
 import AboutOverlay from "./AboutOverlay.vue";
 
 const store = useWorkspaceStore();
@@ -55,6 +56,8 @@ const aboutOpen = ref(false);
     >
       关于
     </button>
-    <AboutOverlay v-if="aboutOpen" @close="aboutOpen = false" />
+    <ModalTransition :show="aboutOpen">
+      <AboutOverlay @close="aboutOpen = false" />
+    </ModalTransition>
   </footer>
 </template>

@@ -7,6 +7,7 @@ import {
   type WordFrequency,
 } from "@/api/backend";
 import WordCloudSettings from "@/components/wordcloud/WordCloudSettings.vue";
+import ModalTransition from "@/components/common/ModalTransition.vue";
 import { useLibraryStore } from "@/stores/library";
 import { queryTermState } from "@/utils/searchQuery";
 import {
@@ -371,11 +372,12 @@ onBeforeUnmount(() => {
 
     <p v-if="notice" class="prompt-notice wordcloud-notice">{{ notice }}</p>
 
-    <WordCloudSettings
-      v-if="settingsOpen"
-      :config="config"
-      @save="saveSettings"
-      @cancel="settingsOpen = false"
-    />
+    <ModalTransition :show="settingsOpen">
+      <WordCloudSettings
+        :config="config"
+        @save="saveSettings"
+        @cancel="settingsOpen = false"
+      />
+    </ModalTransition>
   </section>
 </template>

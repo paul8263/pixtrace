@@ -1,25 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useOrganizeStore } from "@/stores/organize";
 
 const organize = useOrganizeStore();
+const albumId = organize.albumEditor?.id ?? null;
 const name = ref(organize.albumEditor?.name ?? "");
 const busy = ref(false);
 const localError = ref<string | null>(null);
-const editing = computed(
-  () => Boolean(organize.albumEditor && organize.albumEditor.id !== null),
-);
+const editing = albumId !== null;
 
 async function save() {
   const value = name.value.trim();
-  const editor = organize.albumEditor;
-  if (!value || !editor || busy.value) return;
+  if (!value || busy.value) return;
   busy.value = true;
   localError.value = null;
   const ok =
-    editor.id === null
+    albumId === null
       ? await organize.createAlbum(value)
-      : await organize.updateAlbum(editor.id, value);
+      : await organize.updateAlbum(albumId, value);
   busy.value = false;
   if (ok) organize.closeAlbumEditor();
   else localError.value = organize.error;

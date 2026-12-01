@@ -11,6 +11,7 @@ import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
 import WordCloudView from "@/components/wordcloud/WordCloudView.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
+import ModalTransition from "@/components/common/ModalTransition.vue";
 import { useCompareStore } from "@/stores/compare";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
@@ -285,15 +286,18 @@ async function exportResultList() {
       @delete="requestDeleteFromMenu"
       @close="library.closeContextMenu()"
     />
-    <ExportDialog v-if="exportStore.isOpen" />
-    <DeleteImageDialog
-      v-if="library.deleteTarget"
-      :label="library.deleteLabel"
-      :count="library.deleteCount"
-      :busy="library.deleting"
-      :error="library.deleteError"
-      @cancel="library.cancelDelete()"
-      @confirm="library.confirmDelete"
-    />
+    <ModalTransition :show="exportStore.isOpen">
+      <ExportDialog />
+    </ModalTransition>
+    <ModalTransition :show="library.deleteTarget !== null">
+      <DeleteImageDialog
+        :label="library.deleteLabel"
+        :count="library.deleteCount"
+        :busy="library.deleting"
+        :error="library.deleteError"
+        @cancel="library.cancelDelete()"
+        @confirm="library.confirmDelete"
+      />
+    </ModalTransition>
   </section>
 </template>

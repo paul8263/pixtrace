@@ -1,23 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getImageOrganize } from "@/api/backend";
 import { useOrganizeStore } from "@/stores/organize";
 
 const organize = useOrganizeStore();
+const ids = ref([...(organize.tagPickerIds ?? [])]);
 const selected = ref<Set<number>>(new Set());
 const initial = ref<Set<number>>(new Set());
 const mode = ref<"add" | "remove">("add");
 const loading = ref(false);
 const busy = ref(false);
 const localError = ref<string | null>(null);
-const single = computed(() => (organize.tagPickerIds?.length ?? 0) === 1);
+const single = computed(() => ids.value.length === 1);
 const canApply = computed(
   () => !loading.value && !busy.value && (single.value || selected.value.size > 0),
 );
 
 async function loadCurrent() {
-  const ids = organize.tagPickerIds;
-  if (!ids || ids.length !== 1) {
+  if (ids.value.length !== 1) {
     initial.value = new Set();
     selected.value = new Set();
     return;
@@ -25,7 +25,7 @@ async function loadCurrent() {
   loading.value = true;
   localError.value = null;
   try {
-    const image = await getImageOrganize(ids[0]);
+    const image = await getImageOrganize(ids.value[0]);
     const current = new Set(image.tags.map((tag) => tag.id));
     initial.value = current;
     selected.value = new Set(current);
@@ -36,14 +36,6 @@ async function loadCurrent() {
   }
 }
 
-watch(
-  () => organize.tagPickerIds,
-  () => {
-    mode.value = "add";
-    void loadCurrent();
-  },
-  { immediate: true },
-);
 
 function toggle(id: number) {
   const next = new Set(selected.value);
@@ -53,19 +45,18 @@ function toggle(id: number) {
 }
 
 async function apply() {
-  const ids = organize.tagPickerIds;
-  if (!ids || busy.value) return;
+  if (ids.value.length === 0 || busy.value) return;
   busy.value = true;
   localError.value = null;
   let ok = false;
   if (single.value) {
     const add = [...selected.value].filter((id) => !initial.value.has(id));
     const remove = [...initial.value].filter((id) => !selected.value.has(id));
-    ok = await organize.setImageTags(ids, add, remove);
+    ok = await organize.setImageTags(ids.value, add, remove);
   } else if (mode.value === "add") {
-    ok = await organize.setImageTags(ids, [...selected.value], []);
+    ok = await organize.setImageTags(ids.value, [...selected.value], []);
   } else {
-    ok = await organize.setImageTags(ids, [], [...selected.value]);
+    ok = await organize.setImageTags(ids.value, [], [...selected.value]);
   }
   busy.value = false;
   if (ok) organize.closeTagPicker();
@@ -84,7 +75,10 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener("keydown", onKeydown, true));
+onMounted(() => {
+  void loadCurrent();
+  window.addEventListener("keydown", onKeydown, true);
+});
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 </script>
 
@@ -107,7 +101,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
         <p class="muted organize-dialog-hint">
           <template v-if="single">勾选标签后保存，取消勾选会移除该标签。</template>
           <template v-else>
-            将操作 {{ organize.tagPickerIds?.length ?? 0 }} 张图片。
+            将操作 {{ ids.length }} 张图片。
           </template>
         </p>
 

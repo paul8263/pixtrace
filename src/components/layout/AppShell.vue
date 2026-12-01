@@ -6,6 +6,7 @@ import FilterSidebar from "./FilterSidebar.vue";
 import StatusBar from "./StatusBar.vue";
 import SettingsOverlay from "./SettingsOverlay.vue";
 import OrganizeOverlays from "@/components/organize/OrganizeOverlays.vue";
+import ModalTransition from "@/components/common/ModalTransition.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -215,7 +216,9 @@ onBeforeUnmount(() => {
       <RouterView />
     </main>
     <StatusBar />
-    <SettingsOverlay v-if="store.settingsOpen" />
+    <ModalTransition :show="store.settingsOpen">
+      <SettingsOverlay />
+    </ModalTransition>
     <OrganizeOverlays />
   </div>
 </template>
