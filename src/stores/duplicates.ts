@@ -47,6 +47,7 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
   const similarSource = ref<{ id: number; relPath: string } | null>(null);
   const similarItems = ref<DuplicateItem[]>([]);
   const similarLoading = ref(false);
+  const keepOverrides = ref<Record<string, number>>({});
   const initialized = ref(false);
 
   const running = computed(() => progress.value?.running === true);
@@ -180,6 +181,25 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
     similarItems.value = [];
   }
 
+  function groupKey(group: DuplicateGroup): string {
+    return `${group.kind}:${group.key || group.items.map((item) => item.id).sort((a, b) => a - b).join(",")}`;
+  }
+
+  function keepIdFor(group: DuplicateGroup): number {
+    const override = keepOverrides.value[groupKey(group)];
+    if (override && group.items.some((item) => item.id === override)) {
+      return override;
+    }
+    return group.keepId;
+  }
+
+  function setKeep(group: DuplicateGroup, id: number) {
+    keepOverrides.value = {
+      ...keepOverrides.value,
+      [groupKey(group)]: id,
+    };
+  }
+
   function dispose() {
     unlistenProgress?.();
     unlistenProgress = null;
@@ -197,6 +217,7 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
     similarSource,
     similarItems,
     similarLoading,
+    keepOverrides,
     running,
     hasMore,
     init,
@@ -209,6 +230,9 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
     cancel,
     findSimilar,
     clearSimilar,
+    groupKey,
+    keepIdFor,
+    setKeep,
     dispose,
   };
 });

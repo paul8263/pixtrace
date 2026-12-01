@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from "vue";
-import { formatBytes, thumbUrlFor } from "@/api/backend";
+import { computed, onMounted, ref, watch } from "vue";
+import { formatBytes, thumbUrlFor, type DuplicateGroup, type DuplicateItem } from "@/api/backend";
+import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
+import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
+import { useBatchStore } from "@/stores/batch";
 import { useDuplicatesStore, type DuplicateTab } from "@/stores/duplicates";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
+import { useOrganizeStore } from "@/stores/organize";
 import { useSelectionStore } from "@/stores/selection";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -12,6 +16,9 @@ const workspace = useWorkspaceStore();
 const library = useLibraryStore();
 const selection = useSelectionStore();
 const exportStore = useExportStore();
+const batch = useBatchStore();
+const organize = useOrganizeStore();
+const menu = ref<{ item: DuplicateItem; x: number; y: number } | null>(null);
 
 const base = computed(() => workspace.appInfo?.protocolBase ?? "");
 const tabs: { key: DuplicateTab; label: string }[] = [
@@ -63,6 +70,14 @@ function openItem(item: Parameters<typeof toSummary>[0]) {
   library.openImage(toSummary(item));
 }
 
+function openItemWithModifier(item: Parameters<typeof toSummary>[0], event: MouseEvent) {
+  if (event.ctrlKey || event.metaKey) {
+    selection.toggle(item.id);
+    return;
+  }
+  openItem(item);
+}
+
 function compareItems(items: { id: number }[]) {
   selection.set(items.slice(0, 4).map((item) => item.id));
   void library.openCompareSelection();
@@ -85,6 +100,108 @@ function deleteDuplicates(ids: number[], keepId: number) {
 
 function groupLabel(kind: string): string {
   return kind === "exact" ? "精确重复" : kind === "similar" ? "近似重复" : "提示词变体";
+}
+
+function isKeep(group: DuplicateGroup, item: DuplicateItem): boolean {
+  return duplicates.keepIdFor(group) === item.id;
+}
+
+function deleteGroupDuplicates(group: DuplicateGroup) {
+  const keep = duplicates.keepIdFor(group);
+  deleteDuplicates(
+    group.items.map((item) => item.id),
+    keep,
+  );
+}
+
+function selectGroup(group: DuplicateGroup) {
+  selection.set(group.items.map((item) => item.id));
+}
+
+function changeTab(tab: DuplicateTab) {
+  selection.clear();
+  void duplicates.setTab(tab);
+}
+
+function clearSimilar() {
+  selection.clear();
+  duplicates.clearSimilar();
+}
+
+function openContextMenu(item: DuplicateItem, event: MouseEvent) {
+  if (!selection.isSelected(item.id)) {
+    selection.set([item.id]);
+  }
+  menu.value = { item, x: event.clientX, y: event.clientY };
+}
+
+function closeContextMenu() {
+  menu.value = null;
+}
+
+function menuTarget() {
+  return {
+    target: library.currentBatchTarget(),
+    count: Math.max(1, selection.count),
+  };
+}
+
+function menuOpen() {
+  const item = menu.value?.item;
+  closeContextMenu();
+  if (item) openItem(item);
+}
+
+function menuFavorite() {
+  const item = menu.value?.item;
+  if (!item) return;
+  const context = menuTarget();
+  closeContextMenu();
+  if (context.count === 1) {
+    void organize.toggleFavorite([item.id]);
+    return;
+  }
+  void batch.setFavorite(context.target, true).then((result) => {
+    if (result) {
+      organize.markChanged();
+      void library.refresh();
+    }
+  });
+}
+
+function menuTag() {
+  const context = menuTarget();
+  closeContextMenu();
+  organize.openTagPickerTarget(context.target, context.count);
+}
+
+function menuAlbum() {
+  const context = menuTarget();
+  closeContextMenu();
+  organize.openAlbumPickerTarget(context.target, context.count);
+}
+
+function menuExport() {
+  const context = menuTarget();
+  closeContextMenu();
+  exportStore.openWithTarget(context.target, context.count);
+}
+
+function menuDelete() {
+  const item = menu.value?.item;
+  if (!item) return;
+  closeContextMenu();
+  if (selection.count > 0 && selection.isSelected(item.id)) {
+    library.requestDeleteSelection();
+  } else {
+    library.requestDelete(toSummary(item));
+  }
+}
+
+function menuSimilar() {
+  const item = menu.value?.item;
+  closeContextMenu();
+  if (item) void duplicates.findSimilar(item.id, item.relPath);
 }
 
 async function initialize() {
@@ -197,7 +314,7 @@ onMounted(() => {
           >
             导出结果…
           </button>
-          <button class="link-button" type="button" @click="duplicates.clearSimilar()">
+          <button class="link-button" type="button" @click="clearSimilar">
             清除
           </button>
         </div>
@@ -209,18 +326,25 @@ onMounted(() => {
         没有找到阈值范围内的相似图片。
       </div>
       <div v-else class="duplicate-items">
-        <button
+        <div
           v-for="item in duplicates.similarItems"
           :key="item.id"
           class="duplicate-item"
-          type="button"
-          :title="item.relPath"
-          @click="openItem(item)"
+          @contextmenu.prevent.stop="openContextMenu(item, $event)"
         >
-          <img :src="thumb(item)" :alt="item.relPath" loading="lazy" />
-          <span>{{ item.relPath }}</span>
-          <small v-if="item.distance !== null">距离 {{ item.distance }}</small>
-        </button>
+          <button class="duplicate-item-open" type="button" :title="item.relPath" @click="openItemWithModifier(item, $event)">
+            <img :src="thumb(item)" :alt="item.relPath" loading="lazy" />
+            <span>{{ item.relPath }}</span>
+            <small v-if="item.distance !== null">距离 {{ item.distance }}</small>
+          </button>
+          <label class="duplicate-item-select" @click.stop>
+            <input
+              type="checkbox"
+              :checked="selection.isSelected(item.id)"
+              @change="selection.toggle(item.id)"
+            />
+          </label>
+        </div>
       </div>
     </div>
 
@@ -231,7 +355,7 @@ onMounted(() => {
           :key="item.key"
           type="button"
           :class="{ active: duplicates.tab === item.key }"
-          @click="duplicates.setTab(item.key)"
+          @click="changeTab(item.key)"
         >
           {{ item.label }}
         </button>
@@ -262,7 +386,7 @@ onMounted(() => {
     <div v-else class="duplicate-groups">
       <article
         v-for="group in duplicates.groups"
-        :key="`${group.kind}:${group.key}:${group.keepId}`"
+        :key="duplicates.groupKey(group)"
         class="duplicate-group"
       >
         <header class="duplicate-group-head">
@@ -285,34 +409,52 @@ onMounted(() => {
             <button class="button ghost" type="button" @click="exportItems(group.items)">
               导出组…
             </button>
+            <button class="button ghost" type="button" @click="selectGroup(group)">
+              全选本组
+            </button>
             <button
               class="button danger"
               type="button"
               :disabled="group.items.length < 2"
-              @click="deleteDuplicates(group.items.map((item) => item.id), group.keepId)"
+              @click="deleteGroupDuplicates(group)"
             >
               删除重复项…
             </button>
           </div>
         </header>
         <div class="duplicate-items">
-          <button
+          <div
             v-for="item in group.items.slice(0, 12)"
             :key="item.id"
             class="duplicate-item"
-            :class="{ keep: item.id === group.keepId }"
-            type="button"
-            :title="item.relPath"
-            @click="openItem(item)"
+            :class="{ keep: isKeep(group, item) }"
+            @contextmenu.prevent.stop="openContextMenu(item, $event)"
           >
-            <img :src="thumb(item)" :alt="item.relPath" loading="lazy" />
-            <span>{{ item.relPath }}</span>
-            <small>
-              <template v-if="item.id === group.keepId">建议保留</template>
-              <template v-else-if="item.distance !== null">距离 {{ item.distance }}</template>
-              <template v-else>{{ item.stars ?? 0 }} ★</template>
-            </small>
-          </button>
+            <button class="duplicate-item-open" type="button" :title="item.relPath" @click="openItemWithModifier(item, $event)">
+              <img :src="thumb(item)" :alt="item.relPath" loading="lazy" />
+              <span>{{ item.relPath }}</span>
+              <small>
+                <template v-if="isKeep(group, item)">保留项</template>
+                <template v-else-if="item.distance !== null">距离 {{ item.distance }}</template>
+                <template v-else>{{ item.stars ?? 0 }} ★</template>
+              </small>
+            </button>
+            <label class="duplicate-item-select" @click.stop>
+              <input
+                type="checkbox"
+                :checked="selection.isSelected(item.id)"
+                @change="selection.toggle(item.id)"
+              />
+            </label>
+            <button
+              v-if="!isKeep(group, item)"
+              class="duplicate-item-keep"
+              type="button"
+              @click.stop="duplicates.setKeep(group, item.id)"
+            >
+              设为保留
+            </button>
+          </div>
           <span v-if="group.items.length > 12" class="duplicate-more">
             另有 {{ group.items.length - 12 }} 张
           </span>
@@ -328,5 +470,22 @@ onMounted(() => {
         {{ duplicates.loading ? "加载中…" : "加载更多" }}
       </button>
     </div>
+    <SelectionActionBar v-if="selection.count > 0" />
+    <ImageContextMenu
+      v-if="menu"
+      :image="toSummary(menu.item)"
+      :x="menu.x"
+      :y="menu.y"
+      :selected-count="Math.max(1, selection.count)"
+      :show-similar="selection.count <= 1"
+      @open="menuOpen"
+      @favorite="menuFavorite"
+      @tag="menuTag"
+      @album="menuAlbum"
+      @export="menuExport"
+      @delete="menuDelete"
+      @similar="menuSimilar"
+      @close="closeContextMenu"
+    />
   </section>
 </template>

@@ -683,6 +683,13 @@ fn similar_groups(
                 .map(|index| candidates[*index].item.clone())
                 .collect();
             let mut group = make_group("similar", String::new(), items);
+            group.key = group
+                .items
+                .iter()
+                .map(|item| item.id)
+                .min()
+                .map(|id| format!("similar-{id}"))
+                .unwrap_or_default();
             if let Some(keep_hash) = candidates
                 .iter()
                 .find(|candidate| candidate.item.id == group.keep_id)

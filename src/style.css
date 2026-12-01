@@ -4779,3 +4779,61 @@ body.diff-resizing {
   align-self: center;
   margin: 4px 0 12px;
 }
+
+.duplicate-item {
+  position: relative;
+}
+
+.duplicate-item-open {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.duplicate-item-open:focus-visible {
+  outline: none;
+}
+
+.duplicate-item-select {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: rgba(15, 16, 18, 0.72);
+}
+
+.duplicate-item-select input {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.duplicate-item-keep {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.duplicate-item-keep:hover {
+  text-decoration: underline;
+}
