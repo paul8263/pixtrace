@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { suggestPromptTerms } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import {
   chipKey,
@@ -43,6 +44,9 @@ const chipsRef = ref<HTMLDivElement | null>(null);
 const inputFocused = ref(false);
 const showSuggestions = ref(false);
 const suggestionIndex = ref(-1);
+const promptSuggestions = ref<Suggestion[]>([]);
+let promptSuggestionTimer: ReturnType<typeof setTimeout> | null = null;
+let promptSuggestionEpoch = 0;
 let suppressSuggestion = false;
 
 const hasContent = computed(
@@ -54,9 +58,14 @@ const placeholder = computed(() =>
     : "搜索提示词或字段，如 model:sdxl、steps:>=20",
 );
 
-const suggestions = computed<Suggestion[]>(() => {
+const fieldMatch = computed(() =>
+  draft.value.match(/^\s*(-?)([a-zA-Z]+):(.*)$/),
+);
+const isFieldDraft = computed(() => fieldMatch.value !== null);
+
+const fieldSuggestions = computed<Suggestion[]>(() => {
   if (props.disabled) return [];
-  const match = draft.value.match(/^\s*(-?)([a-zA-Z]+):(.*)$/);
+  const match = fieldMatch.value;
   if (!match) return [];
   const exclude = match[1] === "-" ? "-" : "";
   const field = match[2].toLowerCase();
@@ -121,6 +130,48 @@ const suggestions = computed<Suggestion[]>(() => {
       hint,
     }));
 });
+
+const suggestions = computed<Suggestion[]>(() => {
+  if (props.disabled) return [];
+  if (isFieldDraft.value) return fieldSuggestions.value;
+  return promptSuggestions.value;
+});
+
+function schedulePromptSuggestions() {
+  window.clearTimeout(promptSuggestionTimer ?? undefined);
+  const epoch = ++promptSuggestionEpoch;
+  promptSuggestions.value = [];
+  const raw = draft.value.trim();
+  if (
+    props.disabled ||
+    !raw ||
+    isQuoteOpen(raw) ||
+    isFieldDraft.value
+  ) {
+    return;
+  }
+  const exclude = raw.startsWith("-");
+  const prefix = exclude ? raw.slice(1).trim() : raw;
+  if (!prefix || /\s/.test(prefix)) return;
+
+  promptSuggestionTimer = window.setTimeout(async () => {
+    try {
+      const words = await suggestPromptTerms(prefix, 8);
+      if (epoch !== promptSuggestionEpoch) return;
+      promptSuggestions.value = words
+        .filter((word) => word.term.toLowerCase() !== prefix.toLowerCase())
+        .map((word) => ({
+          insert: exclude ? `-${word.term}` : word.term,
+          label: word.term,
+          hint: `${word.count} 张`,
+        }));
+    } catch {
+      if (epoch === promptSuggestionEpoch) {
+        promptSuggestions.value = [];
+      }
+    }
+  }, 160);
+}
 
 function fieldInsert(exclude: string, field: string, value: string): string {
   const token = `${field}:${value}`;
@@ -301,7 +352,7 @@ function onMainKeydown(event: KeyboardEvent) {
         suggestions.value.length;
       return;
     }
-    if (event.key === "Enter" || event.key === "Tab") {
+    if (event.key === "Tab" || (event.key === "Enter" && isFieldDraft.value)) {
       event.preventDefault();
       applySuggestion(
         suggestions.value[
@@ -368,6 +419,7 @@ function focus() {
 
 watch(draft, () => {
   emitQuery();
+  schedulePromptSuggestions();
   scrollToEnd();
   suggestionIndex.value = suggestions.value.length > 0 ? 0 : -1;
   showSuggestions.value =
@@ -401,9 +453,17 @@ watch(
     if (disabled) {
       editingIndex.value = null;
       editingText.value = "";
+      promptSuggestions.value = [];
+      window.clearTimeout(promptSuggestionTimer ?? undefined);
+      promptSuggestionEpoch += 1;
     }
   },
 );
+
+onBeforeUnmount(() => {
+  window.clearTimeout(promptSuggestionTimer ?? undefined);
+  promptSuggestionEpoch += 1;
+});
 
 defineExpose({ focus });
 </script>

@@ -3417,7 +3417,7 @@ body.diff-resizing {
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--bg-panel);
-  overflow: hidden;
+  overflow: visible;
   transition: border-color 120ms ease;
 }
 

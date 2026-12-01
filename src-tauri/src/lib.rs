@@ -71,6 +71,7 @@ pub fn run() {
             image_actions::export_contact_sheet,
             wordcloud::get_prompt_word_frequencies,
             wordcloud::expand_prompt_terms,
+            wordcloud::suggest_prompt_terms,
             organize::get_organize_overview,
             organize::get_image_organize,
             organize::create_tag,

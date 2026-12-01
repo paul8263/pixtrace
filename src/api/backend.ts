@@ -328,6 +328,9 @@ export const getPromptWordFrequencies = (limit = 5000) =>
 export const expandPromptTerms = (terms: string[]) =>
   invoke<string[]>("expand_prompt_terms", { terms });
 
+export const suggestPromptTerms = (prefix: string, limit = 8) =>
+  invoke<WordFrequency[]>("suggest_prompt_terms", { prefix, limit });
+
 export const getOrganizeOverview = () =>
   invoke<OrganizeOverview>("get_organize_overview");
 
