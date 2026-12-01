@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { getImageAsset, type AssetKind, type ImageDetail } from "@/api/backend";
+import { useDuplicatesStore } from "@/stores/duplicates";
+import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
 import FileInfoPanel from "./FileInfoPanel.vue";
 import ParameterPanel from "./ParameterPanel.vue";
@@ -14,6 +16,8 @@ const props = defineProps<{
 }>();
 
 const organize = useOrganizeStore();
+const duplicates = useDuplicatesStore();
+const library = useLibraryStore();
 const albumNames = computed(() => {
   if (!props.detail) return [];
   return props.detail.albumIds
@@ -37,6 +41,13 @@ function pickTags() {
 
 function pickAlbum() {
   if (props.detail) organize.openAlbumPicker([props.detail.id]);
+}
+
+function findSimilar() {
+  const detail = props.detail;
+  if (!detail) return;
+  library.showDuplicates();
+  void duplicates.findSimilar(detail.id, detail.relPath);
 }
 
 type Tab = "prompt" | "params" | "workflow" | "file";
@@ -156,6 +167,9 @@ const rawLoading = computed(() =>
           </button>
           <button class="link-button" type="button" @click="pickAlbum">
             加入相册…
+          </button>
+          <button class="link-button" type="button" @click="findSimilar">
+            查找相似…
           </button>
           <span v-for="name in albumNames" :key="name" class="album-chip">
             {{ name }}

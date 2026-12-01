@@ -8,13 +8,15 @@ const props = withDefaults(
     x: number;
     y: number;
     selectedCount?: number;
+    showSimilar?: boolean;
   }>(),
-  { selectedCount: 1 },
+  { selectedCount: 1, showSimilar: false },
 );
 
 const emit = defineEmits<{
   (event: "open"): void;
   (event: "favorite"): void;
+  (event: "similar"): void;
   (event: "tag"): void;
   (event: "album"): void;
   (event: "export"): void;
@@ -28,7 +30,7 @@ const multiple = computed(() => count.value > 1);
 
 const position = computed(() => ({
   left: `${Math.max(8, Math.min(props.x, window.innerWidth - 232))}px`,
-  top: `${Math.max(8, Math.min(props.y, window.innerHeight - 300))}px`,
+  top: `${Math.max(8, Math.min(props.y, window.innerHeight - 340))}px`,
 }));
 
 function onKeydown(event: KeyboardEvent) {
@@ -73,6 +75,15 @@ onBeforeUnmount(() => {
         @click="emit('open')"
       >
         打开图片
+      </button>
+      <button
+        v-if="showSimilar && !multiple"
+        class="context-menu-item"
+        type="button"
+        role="menuitem"
+        @click="emit('similar')"
+      >
+        查找相似…
       </button>
       <button
         class="context-menu-item"

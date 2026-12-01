@@ -32,7 +32,7 @@ const HISTORY_LIMIT = 20;
 const HISTORY_KEY_PREFIX = "pixtrace.searchHistory:";
 
 export type RatingMode = "min" | "exact";
-export type LibraryViewMode = "grid" | "groups" | "wordcloud";
+export type LibraryViewMode = "grid" | "groups" | "wordcloud" | "duplicates";
 export type DeleteTarget =
   | { kind: "image"; image: ImageSummary; fromCompare?: boolean }
   | { kind: "selection" };
@@ -887,6 +887,17 @@ export const useLibraryStore = defineStore("library", () => {
     useCompareStore().clear();
   }
 
+  function showDuplicates() {
+    cancelQueryTimer();
+    searchPending.value = false;
+    viewMode.value = "duplicates";
+    activeIndex.value = null;
+    directItem.value = null;
+    contextMenu.value = null;
+    selection.clear();
+    useCompareStore().clear();
+  }
+
   async function openGroup(hash: string) {
     cancelQueryTimer();
     query.value = "";
@@ -1284,6 +1295,7 @@ export const useLibraryStore = defineStore("library", () => {
     showAll,
     showGroups,
     showWordCloud,
+    showDuplicates,
     openGroup,
     setRating,
     clearError,

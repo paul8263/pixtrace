@@ -10,10 +10,12 @@ import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
 import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
 import WordCloudView from "@/components/wordcloud/WordCloudView.vue";
+import DuplicateView from "@/components/duplicates/DuplicateView.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import ModalTransition from "@/components/common/ModalTransition.vue";
 import { useBatchStore } from "@/stores/batch";
 import { useCompareStore } from "@/stores/compare";
+import { useDuplicatesStore } from "@/stores/duplicates";
 import { useExportStore } from "@/stores/export";
 import { useLibraryStore } from "@/stores/library";
 import { useOrganizeStore } from "@/stores/organize";
@@ -26,6 +28,7 @@ const organize = useOrganizeStore();
 const selection = useSelectionStore();
 const compare = useCompareStore();
 const batch = useBatchStore();
+const duplicates = useDuplicatesStore();
 const exportStore = useExportStore();
 const listExporting = ref(false);
 const listExportNotice = ref<string | null>(null);
@@ -114,6 +117,14 @@ function albumFromMenu() {
   if (context) organize.openAlbumPickerTarget(context.target, context.count);
 }
 
+function similarFromMenu() {
+  const menu = library.contextMenu;
+  if (!menu) return;
+  library.closeContextMenu();
+  library.showDuplicates();
+  void duplicates.findSimilar(menu.image.id, menu.image.relPath);
+}
+
 async function exportResultList() {
   if (listExporting.value) return;
   const ids = await library.currentResultIds();
@@ -162,6 +173,7 @@ async function exportResultList() {
     <template v-else>
       <PromptGroupView v-if="library.viewMode === 'groups'" />
       <WordCloudView v-else-if="library.viewMode === 'wordcloud'" />
+      <DuplicateView v-else-if="library.viewMode === 'duplicates'" />
 
       <template v-else>
         <div class="library-head">
@@ -303,8 +315,10 @@ async function exportResultList() {
       :x="library.contextMenu.x"
       :y="library.contextMenu.y"
       :selected-count="selection.count"
+      :show-similar="true"
       @open="openContextImage"
       @favorite="favoriteFromMenu"
+      @similar="similarFromMenu"
       @tag="tagFromMenu"
       @album="albumFromMenu"
       @export="exportFromMenu"

@@ -89,6 +89,55 @@ export interface ImageOrganize {
   albumIds: number[];
 }
 
+
+export interface FingerprintProgress {
+  running: boolean;
+  phase: string;
+  total: number;
+  done: number;
+  failed: number;
+  canceled: boolean;
+}
+
+export interface FingerprintSummary {
+  totalImages: number;
+  fingerprinted: number;
+  missing: number;
+  exactGroups: number;
+  variantGroups: number;
+  reclaimableBytes: number;
+  running: boolean;
+}
+
+export interface DuplicateItem {
+  id: number;
+  relPath: string;
+  fileSize: number;
+  mtimeNs: number;
+  width: number | null;
+  height: number | null;
+  stars: number | null;
+  modelName: string | null;
+  parseStatus: string;
+  dhash: string | null;
+  distance: number | null;
+}
+
+export interface DuplicateGroup {
+  kind: "exact" | "similar" | "variant";
+  key: string;
+  count: number;
+  totalBytes: number;
+  reclaimableBytes: number;
+  keepId: number;
+  items: DuplicateItem[];
+}
+
+export interface DuplicatePage {
+  items: DuplicateGroup[];
+  total: number;
+}
+
 export type BatchTarget =
   | { mode: "ids"; ids: number[] }
   | { mode: "query"; params: SearchParams; excludeIds: number[] };
@@ -371,6 +420,47 @@ export const expandPromptTerms = (terms: string[]) =>
 
 export const suggestPromptTerms = (prefix: string, limit = 8) =>
   invoke<WordFrequency[]>("suggest_prompt_terms", { prefix, limit });
+
+
+export const startFingerprintScan = (force = false) =>
+  invoke<boolean>("start_fingerprint_scan", { force });
+
+export const cancelFingerprintScan = () =>
+  invoke<void>("cancel_fingerprint_scan");
+
+export const getFingerprintProgress = () =>
+  invoke<FingerprintProgress>("get_fingerprint_progress");
+
+export const getFingerprintSummary = () =>
+  invoke<FingerprintSummary>("get_fingerprint_summary");
+
+export const listExactDuplicateGroups = (offset = 0, limit = 20) =>
+  invoke<DuplicatePage>("list_exact_duplicate_groups", { offset, limit });
+
+export const listSimilarDuplicateGroups = (
+  threshold = 6,
+  offset = 0,
+  limit = 20,
+) =>
+  invoke<DuplicatePage>("list_similar_duplicate_groups", {
+    threshold,
+    offset,
+    limit,
+  });
+
+export const listPromptVariantGroups = (offset = 0, limit = 20) =>
+  invoke<DuplicatePage>("list_prompt_variant_groups", { offset, limit });
+
+export const findSimilarImages = (
+  imageId: number,
+  threshold = 6,
+  limit = 100,
+) =>
+  invoke<DuplicateItem[]>("find_similar_images", {
+    imageId,
+    threshold,
+    limit,
+  });
 
 export const getOrganizeOverview = () =>
   invoke<OrganizeOverview>("get_organize_overview");

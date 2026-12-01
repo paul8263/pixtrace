@@ -1373,7 +1373,13 @@ fn migrate_rel_path(conn: &Connection, from_rel: &str, to_rel: &str) -> Result<(
         "UPDATE image SET rel_path = ?2 WHERE rel_path = ?1",
         params![from_rel, to_rel],
     )?;
-    for table in ["image_rating", "image_tag", "image_favorite", "album_image"] {
+    for table in [
+        "image_rating",
+        "image_tag",
+        "image_favorite",
+        "album_image",
+        "image_fingerprint",
+    ] {
         let sql = format!("UPDATE {table} SET rel_path = ?2 WHERE rel_path = ?1");
         conn.execute(&sql, params![from_rel, to_rel])?;
     }

@@ -1,6 +1,7 @@
 pub mod batch;
 pub mod commands;
 pub mod export;
+pub mod fingerprint;
 pub mod image_actions;
 pub mod index;
 pub mod indexer;
@@ -83,6 +84,14 @@ pub fn run() {
             batch::preview_batch_rename,
             batch::batch_rename,
             batch::undo_last_batch,
+            fingerprint::start_fingerprint_scan,
+            fingerprint::cancel_fingerprint_scan,
+            fingerprint::get_fingerprint_progress,
+            fingerprint::get_fingerprint_summary,
+            fingerprint::list_exact_duplicate_groups,
+            fingerprint::list_similar_duplicate_groups,
+            fingerprint::list_prompt_variant_groups,
+            fingerprint::find_similar_images,
             wordcloud::get_prompt_word_frequencies,
             wordcloud::expand_prompt_terms,
             wordcloud::suggest_prompt_terms,

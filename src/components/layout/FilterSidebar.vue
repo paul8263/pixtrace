@@ -41,6 +41,7 @@ const allActive = computed(
 );
 const groupsActive = computed(() => library.viewMode === "groups");
 const wordCloudActive = computed(() => library.viewMode === "wordcloud");
+const duplicatesActive = computed(() => library.viewMode === "duplicates");
 const favoriteActive = computed(
   () => library.viewMode === "grid" && library.favoriteOnly,
 );
@@ -83,6 +84,11 @@ function showGroups() {
 function showWordCloud() {
   goLibrary();
   library.showWordCloud();
+}
+
+function showDuplicates() {
+  goLibrary();
+  library.showDuplicates();
 }
 
 function showFavorite() {
@@ -261,6 +267,14 @@ function dateValue(event: Event): string | null {
         @click="showWordCloud"
       >
         <span>提示词词云</span>
+      </button>
+      <button
+        class="nav-item"
+        :class="{ active: duplicatesActive }"
+        type="button"
+        @click="showDuplicates"
+      >
+        <span>重复与相似</span>
       </button>
     </div>
 

@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::batch;
+use crate::fingerprint;
 use crate::index::groups::{self, GroupPage, GroupParams};
 use crate::index::query::{self, FilterOptions, SearchParams, SearchResult, Sort};
 use crate::index::{db, writer};
@@ -39,6 +40,7 @@ pub struct AppState {
     pub exporter: crate::export::Exporter,
     pub rating_snapshot: ratings::RatingSnapshot,
     pub batch: batch::BatchService,
+    pub fingerprint: fingerprint::FingerprintService,
     pub watcher: WorkspaceWatcher,
     pub rescan_lock: Mutex<()>,
 }
@@ -53,6 +55,7 @@ impl AppState {
             exporter: crate::export::Exporter::new(),
             rating_snapshot: ratings::RatingSnapshot::default(),
             batch: batch::BatchService::default(),
+            fingerprint: fingerprint::FingerprintService::default(),
             watcher: WorkspaceWatcher::new(),
             rescan_lock: Mutex::new(()),
         }
@@ -919,6 +922,7 @@ fn open_workspace_impl(app: &AppHandle, path: PathBuf) -> anyhow::Result<Workspa
     let state = app.state::<AppState>();
     state.rating_snapshot.flush();
     state.batch.clear_undo();
+    state.fingerprint.stop();
     state.watcher.stop();
     state.indexer.stop();
     let result = open_workspace_after_root(app, root);

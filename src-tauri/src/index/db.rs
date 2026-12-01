@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -147,6 +147,24 @@ CREATE TABLE IF NOT EXISTS saved_query (
 );
 "#;
 
+const SCHEMA_V6: &str = r#"
+CREATE TABLE IF NOT EXISTS image_fingerprint (
+  rel_path        TEXT PRIMARY KEY,
+  content_hash    TEXT,
+  dhash           INTEGER,
+  hash_version    INTEGER NOT NULL,
+  hashed_mtime_ns INTEGER NOT NULL,
+  hashed_size     INTEGER NOT NULL,
+  computed_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_fingerprint_content
+  ON image_fingerprint(content_hash);
+
+CREATE INDEX IF NOT EXISTS idx_fingerprint_dhash
+  ON image_fingerprint(dhash);
+"#;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("打开数据库失败: {}", path.display()))?;
@@ -190,6 +208,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         }
         if version < 5 {
             conn.execute_batch(SCHEMA_V5)?;
+        }
+        if version < 6 {
+            conn.execute_batch(SCHEMA_V6)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
