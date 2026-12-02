@@ -314,7 +314,7 @@ SQLite 在网络盘上可能遇到锁与 WAL 问题，文件监听也可能丢�
 校验示例（PowerShell）：
 
 ```powershell
-Get-FileHash .\PixTrace-0.2.0-portable-x64.zip -Algorithm SHA256
+Get-FileHash .\PixTrace-0.3.0-portable-x64.zip -Algorithm SHA256
 ```
 
 构建与发布脚本见仓库 `README.md` 与 `scripts/`。
