@@ -36,7 +36,7 @@ watch(
 );
 
 function openGroup(group: PromptGroup) {
-  void library.openGroup(group.promptHash);
+  void library.openGroup(group);
 }
 
 async function compareGroup(group: PromptGroup) {

@@ -12,6 +12,7 @@ import {
   type ImageDetail,
   type ImageSummary,
   type IndexProgress,
+  type PromptGroup,
   type BatchTarget,
   type SavedQueryInfo,
   type SearchParams,
@@ -105,6 +106,7 @@ export const useLibraryStore = defineStore("library", () => {
   const workspaceRoot = ref<string | null>(null);
   const viewMode = ref<LibraryViewMode>("grid");
   const filterOptions = ref<FilterOptions>(emptyFilterOptions());
+  const activeGroup = ref<PromptGroup | null>(null);
 
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -525,6 +527,7 @@ export const useLibraryStore = defineStore("library", () => {
     unrated.value = false;
     ratingMode.value = "min";
     promptHash.value = null;
+    activeGroup.value = null;
     tagIds.value = [];
     tagMode.value = "any";
     favoriteOnly.value = false;
@@ -844,6 +847,7 @@ export const useLibraryStore = defineStore("library", () => {
     rating.value = null;
     unrated.value = false;
     promptHash.value = null;
+    activeGroup.value = null;
     resetAdvancedFilters();
     tagIds.value = [];
     tagMode.value = "any";
@@ -869,6 +873,7 @@ export const useLibraryStore = defineStore("library", () => {
     rating.value = null;
     unrated.value = false;
     promptHash.value = null;
+    activeGroup.value = null;
     resetAdvancedFilters();
     tagIds.value = [];
     tagMode.value = "any";
@@ -904,7 +909,7 @@ export const useLibraryStore = defineStore("library", () => {
     useCompareStore().clear();
   }
 
-  async function openGroup(hash: string) {
+  async function openGroup(group: PromptGroup) {
     cancelQueryTimer();
     query.value = "";
     model.value = null;
@@ -912,7 +917,8 @@ export const useLibraryStore = defineStore("library", () => {
     hasWorkflow.value = false;
     rating.value = null;
     unrated.value = false;
-    promptHash.value = hash;
+    promptHash.value = group.promptHash;
+    activeGroup.value = group;
     resetAdvancedFilters();
     tagIds.value = [];
     tagMode.value = "any";
@@ -1254,6 +1260,7 @@ export const useLibraryStore = defineStore("library", () => {
     actionNotice,
     viewMode,
     filterOptions,
+    activeGroup,
     hasFilters,
     isSearching,
     itemAt,

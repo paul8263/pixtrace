@@ -4,6 +4,7 @@ import { exportMetadata, pickSaveFile } from "@/api/backend";
 import CompareOverlay from "@/components/compare/CompareOverlay.vue";
 import DetailOverlay from "@/components/detail/DetailOverlay.vue";
 import PromptGroupView from "@/components/groups/PromptGroupView.vue";
+import PromptGroupContext from "@/components/groups/PromptGroupContext.vue";
 import DeleteImageDialog from "@/components/library/DeleteImageDialog.vue";
 import ExportDialog from "@/components/library/ExportDialog.vue";
 import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
@@ -301,6 +302,12 @@ async function exportResultList() {
             关闭
           </button>
         </div>
+
+        <PromptGroupContext
+          v-if="library.promptHash && library.activeGroup"
+          :group="library.activeGroup"
+          @back="library.showGroups()"
+        />
 
         <VirtualImageGrid />
       </template>
