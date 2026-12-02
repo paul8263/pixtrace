@@ -7,7 +7,7 @@ export interface SyncedViewport {
 }
 
 const MIN_SCALE = 1;
-const MAX_SCALE = 8;
+export const MAX_SCALE = 32;
 
 export function createViewport(): SyncedViewport {
   return reactive({ cx: 0.5, cy: 0.5, scale: 1 });
@@ -55,7 +55,6 @@ export function zoomViewport(
   }
   viewport.cx = nx - dx / (baseWidth * next);
   viewport.cy = ny - dy / (baseHeight * next);
-  clampCenter(viewport);
 }
 
 export function panViewport(
@@ -68,10 +67,4 @@ export function panViewport(
   if (viewport.scale <= MIN_SCALE || baseWidth <= 0 || baseHeight <= 0) return;
   viewport.cx -= dx / (baseWidth * viewport.scale);
   viewport.cy -= dy / (baseHeight * viewport.scale);
-  clampCenter(viewport);
-}
-
-function clampCenter(viewport: SyncedViewport) {
-  viewport.cx = Math.min(1, Math.max(0, viewport.cx));
-  viewport.cy = Math.min(1, Math.max(0, viewport.cy));
 }

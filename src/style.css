@@ -2647,19 +2647,8 @@ body.filmstrip-resizing {
   min-height: 0;
   overflow: hidden;
   background: #0a0b0d;
-  cursor: default;
-  touch-action: none;
-}
-
-.compare-stage-frame {
-  position: absolute;
-  overflow: hidden;
   cursor: grab;
   touch-action: none;
-}
-
-.compare-stage-frame:active {
-  cursor: grabbing;
 }
 
 .compare-stage:active {

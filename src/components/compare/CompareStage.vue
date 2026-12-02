@@ -15,8 +15,8 @@ import {
   type ImageSummary,
 } from "@/api/backend";
 import {
+  MAX_SCALE,
   panViewport,
-  resetViewport,
   zoomViewport,
   type SyncedViewport,
 } from "@/composables/useSyncedViewport";
@@ -25,6 +25,7 @@ const props = defineProps<{
   mode: "overlay" | "blink" | "diff";
   imageA: ImageSummary;
   imageB: ImageSummary;
+  fit: "width" | "contain";
   base: string;
   viewport: SyncedViewport;
   wipe: number;
@@ -39,8 +40,8 @@ const emit = defineEmits<{
 }>();
 
 const stage = ref<HTMLDivElement | null>(null);
-const frameEl = ref<HTMLDivElement | null>(null);
 const size = reactive({ width: 0, height: 0 });
+const fitted = ref(true);
 const failedA = ref(false);
 const failedB = ref(false);
 const failedDiff = ref(false);
@@ -55,42 +56,60 @@ const diffSrc = computed(() =>
   diff.value ? diffUrl(props.base, diff.value.key) : "",
 );
 
-const frame = computed(() => {
-  const stageWidth = size.width;
-  const stageHeight = size.height;
-  if (stageWidth <= 0 || stageHeight <= 0) {
-    return { left: 0, top: 0, width: 0, height: 0 };
+const fitSource = computed(() => {
+  if (props.mode === "diff" && diff.value) {
+    return { width: diff.value.width, height: diff.value.height };
   }
-  const width = props.imageA.width ?? 0;
-  const height = props.imageA.height ?? 0;
-  if (width <= 0 || height <= 0) {
-    return { left: 0, top: 0, width: stageWidth, height: stageHeight };
-  }
-  const scale = Math.min(stageWidth / width, stageHeight / height);
-  const frameWidth = width * scale;
-  const frameHeight = height * scale;
   return {
-    left: (stageWidth - frameWidth) / 2,
-    top: (stageHeight - frameHeight) / 2,
-    width: frameWidth,
-    height: frameHeight,
+    width: props.imageA.width ?? 0,
+    height: props.imageA.height ?? 0,
   };
 });
 
-const frameStyle = computed(() => ({
-  left: `${frame.value.left}px`,
-  top: `${frame.value.top}px`,
-  width: `${frame.value.width}px`,
-  height: `${frame.value.height}px`,
-}));
+const containSize = computed(() => {
+  const stageWidth = size.width;
+  const stageHeight = size.height;
+  if (stageWidth <= 0 || stageHeight <= 0) {
+    return { width: 0, height: 0 };
+  }
+  const imageWidth = fitSource.value.width;
+  const imageHeight = fitSource.value.height;
+  if (imageWidth <= 0 || imageHeight <= 0) {
+    return { width: stageWidth, height: stageHeight };
+  }
+  const scale = Math.min(
+    1,
+    stageWidth / imageWidth,
+    stageHeight / imageHeight,
+  );
+  return { width: imageWidth * scale, height: imageHeight * scale };
+});
+
+const fitScale = computed(() => {
+  if (props.fit !== "width") return 1;
+  const base = containSize.value;
+  if (base.width <= 0 || size.width <= 0) return 1;
+  return Math.min(MAX_SCALE, Math.max(1, size.width / base.width));
+});
 
 const transform = computed(() => {
   const tx =
-    (0.5 - props.viewport.cx) * frame.value.width * props.viewport.scale;
+    (0.5 - props.viewport.cx) *
+    containSize.value.width *
+    props.viewport.scale;
   const ty =
-    (0.5 - props.viewport.cy) * frame.value.height * props.viewport.scale;
+    (0.5 - props.viewport.cy) *
+    containSize.value.height *
+    props.viewport.scale;
   return `translate(${tx}px, ${ty}px) scale(${props.viewport.scale})`;
 });
+
+function applyFit() {
+  props.viewport.cx = 0.5;
+  props.viewport.cy = 0.5;
+  props.viewport.scale = fitScale.value;
+  fitted.value = true;
+}
 
 const clipStyle = computed(() =>
   props.mode === "overlay"
@@ -114,10 +133,11 @@ function measure() {
 }
 
 function onWheel(event: WheelEvent) {
-  const element = frameEl.value;
+  const element = stage.value;
   if (!element) return;
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
+  if (containSize.value.width <= 0 || containSize.value.height <= 0) return;
   const px = (event.clientX - rect.left) / rect.width;
   const py = (event.clientY - rect.top) / rect.height;
   const factor = Math.exp(-event.deltaY * 0.0015);
@@ -127,9 +147,10 @@ function onWheel(event: WheelEvent) {
     px,
     py,
     rect,
-    rect.width,
-    rect.height,
+    containSize.value.width,
+    containSize.value.height,
   );
+  fitted.value = false;
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -154,9 +175,10 @@ function onPointerMove(event: PointerEvent) {
     props.viewport,
     dx,
     dy,
-    frame.value.width,
-    frame.value.height,
+    containSize.value.width,
+    containSize.value.height,
   );
+  fitted.value = false;
 }
 
 function onPointerUp(event: PointerEvent) {
@@ -169,13 +191,13 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onDoubleClick() {
-  resetViewport(props.viewport);
+  applyFit();
 }
 
 function onContextMenu(event: MouseEvent) {
   let image = props.imageA;
   if (props.mode === "overlay") {
-    const element = frameEl.value;
+    const element = stage.value;
     if (element) {
       const rect = element.getBoundingClientRect();
       const ratio =
@@ -193,7 +215,7 @@ function emitWipe(value: number) {
 }
 
 function updateWipeFromEvent(event: PointerEvent) {
-  const element = frameEl.value;
+  const element = stage.value;
   if (!element) return;
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0) return;
@@ -258,21 +280,29 @@ watch(
 );
 
 watch(
-  () => `${props.imageA.id}:${props.imageB.id}`,
+  () => `${props.imageA.id}:${props.imageB.id}:${props.fit}`,
   () => {
-    resetViewport(props.viewport);
+    applyFit();
     showA.value = true;
     failedA.value = false;
     failedB.value = false;
     failedDiff.value = false;
   },
+  { immediate: true },
 );
 
 watch(
   () => props.resetToken,
   () => {
-    resetViewport(props.viewport);
+    applyFit();
     showA.value = true;
+  },
+);
+
+watch(
+  () => [size.width, size.height] as const,
+  () => {
+    if (fitted.value) applyFit();
   },
 );
 
@@ -311,6 +341,13 @@ watch(diffSrc, () => {
   failedDiff.value = false;
 });
 
+watch(
+  () => (diff.value ? `${diff.value.width}x${diff.value.height}` : ""),
+  () => {
+    if (fitted.value) applyFit();
+  },
+);
+
 onMounted(() => {
   measure();
   const element = stage.value;
@@ -333,20 +370,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="stage" class="compare-stage">
-    <div
-      ref="frameEl"
-      class="compare-stage-frame"
-      :style="frameStyle"
-      @wheel.prevent="onWheel"
-      @pointerdown="onPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerUp"
-      @dblclick="onDoubleClick"
-      @contextmenu.prevent="onContextMenu"
-    >
-      <template v-if="mode !== 'diff'">
+  <div
+    ref="stage"
+    class="compare-stage"
+    @wheel.prevent="onWheel"
+    @pointerdown="onPointerDown"
+    @pointermove="onPointerMove"
+    @pointerup="onPointerUp"
+    @pointercancel="onPointerUp"
+    @dblclick="onDoubleClick"
+    @contextmenu.prevent="onContextMenu"
+  >
+    <template v-if="mode !== 'diff'">
       <div class="compare-stage-layer">
         <div class="compare-stage-world" :style="{ transform }">
           <img
@@ -458,7 +493,6 @@ onBeforeUnmount(() => {
         </span>
         <span v-if="diff.cached" class="muted">缓存</span>
       </template>
-    </div>
     </div>
   </div>
 </template>

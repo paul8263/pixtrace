@@ -5,12 +5,14 @@ import { MAX_COMPARE } from "./selection";
 
 export type CompareMode = "side" | "overlay" | "blink" | "diff";
 export type CompareLayout = "auto" | "row" | "grid" | "column";
+export type CompareFit = "width" | "contain";
 
 export const useCompareStore = defineStore("compare", () => {
   const selected = ref<ImageSummary[]>([]);
   const isOpen = ref(false);
   const mode = ref<CompareMode>("side");
   const layout = ref<CompareLayout>("auto");
+  const fit = ref<CompareFit>("width");
   const pair = ref<[number, number] | null>(null);
   const wipe = ref(0.5);
 
@@ -80,6 +82,10 @@ export const useCompareStore = defineStore("compare", () => {
     layout.value = next;
   }
 
+  function setFit(next: CompareFit) {
+    fit.value = next;
+  }
+
   function setPair(side: 0 | 1, id: number) {
     if (!pair.value || !selected.value.some((item) => item.id === id)) return;
     const other = pair.value[side === 0 ? 1 : 0];
@@ -101,6 +107,7 @@ export const useCompareStore = defineStore("compare", () => {
     isOpen,
     mode,
     layout,
+    fit,
     pair,
     wipe,
     count,
@@ -112,6 +119,7 @@ export const useCompareStore = defineStore("compare", () => {
     clear,
     setMode,
     setLayout,
+    setFit,
     setPair,
     setWipe,
   };

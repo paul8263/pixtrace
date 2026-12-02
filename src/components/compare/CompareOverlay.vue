@@ -12,6 +12,7 @@ import {
 import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
 import {
   useCompareStore,
+  type CompareFit,
   type CompareLayout,
   type CompareMode,
 } from "@/stores/compare";
@@ -48,7 +49,7 @@ const loading = ref(false);
 const error = ref<string | null>(null);
 const sync = ref(true);
 const resetToken = ref(0);
-const diffTableOpen = ref(true);
+const diffTableOpen = ref(compare.mode === "side");
 const blinkInterval = ref(600);
 const reducedMotion =
   typeof window !== "undefined" &&
@@ -77,6 +78,13 @@ const pairAspectMismatch = computed(() => {
   const aAspect = a.width / a.height;
   const bAspect = b.width / b.height;
   return Math.abs(aAspect - bAspect) / Math.max(aAspect, bAspect) > 0.005;
+});
+const aspectWarning = computed(() => {
+  if (!pairAspectMismatch.value) return "";
+  if (compare.mode === "diff") return "宽高比不同，差异图已拉伸对齐";
+  return compare.fit === "width"
+    ? "宽高比不同，B 可能被裁切"
+    : "宽高比不同，按中心对齐";
 });
 
 const completeDetails = computed<ImageDetail[]>(() => {
@@ -146,6 +154,11 @@ function setPairSide(side: 0 | 1, event: Event) {
 function swapPair() {
   const pair = compare.pair;
   if (pair) compare.setPair(0, pair[1]);
+}
+
+function applyFitMode(next: CompareFit) {
+  compare.setFit(next);
+  resetViews();
 }
 
 function openContextMenu(image: ImageSummary, event: MouseEvent) {
@@ -292,12 +305,32 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         <button class="button ghost" type="button" @click="swapPair">
           交换 A/B
         </button>
+        <div
+          class="segmented compare-fit-modes"
+          role="group"
+          aria-label="图片适配方式"
+        >
+          <button
+            type="button"
+            title="图片宽度铺满舞台，上下拖动查看"
+            :class="{ active: compare.fit === 'width' }"
+            :aria-pressed="compare.fit === 'width'"
+            @click="applyFitMode('width')"
+          >
+            适应宽度
+          </button>
+          <button
+            type="button"
+            title="完整显示整张图片，左右可能留有黑边"
+            :class="{ active: compare.fit === 'contain' }"
+            :aria-pressed="compare.fit === 'contain'"
+            @click="applyFitMode('contain')"
+          >
+            适应窗口
+          </button>
+        </div>
         <span v-if="pairAspectMismatch" class="compare-diff-warning">
-          {{
-            compare.mode === "diff"
-              ? "宽高比不同，差异图已拉伸对齐"
-              : "宽高比不同，按中心对齐"
-          }}
+          {{ aspectWarning }}
         </span>
         <template v-if="compare.mode === 'overlay'">
           <span class="compare-mode-label">擦除位置</span>
@@ -376,6 +409,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         :mode="compare.mode"
         :image-a="pairImages[0]"
         :image-b="pairImages[1]"
+        :fit="compare.fit"
         :base="base"
         :viewport="viewport"
         :wipe="compare.wipe"
