@@ -291,8 +291,13 @@ onBeforeUnmount(() => {
         <button class="button ghost" type="button" :disabled="loading" @click="loadData">
           重新统计
         </button>
-        <button class="button ghost" type="button" @click="settingsOpen = true">
-          设置
+        <button
+          class="button ghost"
+          type="button"
+          title="词云显示数量、最小出现次数和常见词选项"
+          @click="settingsOpen = true"
+        >
+          词云选项
         </button>
       </div>
     </div>
@@ -306,7 +311,7 @@ onBeforeUnmount(() => {
     <div v-else-if="filteredWords.length === 0" class="grid-empty">
       <div class="empty-mark" />
       <h2>没有可展示的提示词</h2>
-      <p>请检查索引状态，或在词云设置中降低最小出现次数。</p>
+      <p>请检查索引状态，或在词云选项中降低最小出现次数。</p>
     </div>
     <template v-else>
       <div ref="container" class="wordcloud-canvas">

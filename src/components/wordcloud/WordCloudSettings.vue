@@ -122,10 +122,10 @@ onBeforeUnmount(() => {
       class="settings-panel wordcloud-settings"
       role="dialog"
       aria-modal="true"
-      aria-label="词云设置"
+      aria-label="词云选项"
     >
       <header class="settings-head">
-        <h2>词云设置</h2>
+        <h2>词云选项</h2>
         <button
           class="settings-close"
           type="button"
