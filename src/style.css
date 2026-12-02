@@ -4863,3 +4863,8 @@ body.diff-resizing {
   color: var(--cloud-amber);
   overflow-wrap: anywhere;
 }
+
+.duplicate-tab-hint {
+  color: var(--text-faint);
+  font-size: 11px;
+}

@@ -22,9 +22,13 @@ const organize = useOrganizeStore();
 const menu = ref<{ item: DuplicateItem; x: number; y: number } | null>(null);
 
 const base = computed(() => workspace.appInfo?.protocolBase ?? "");
-const tabs: { key: DuplicateTab; label: string }[] = [
+const tabs: { key: DuplicateTab; label: string; hint?: string }[] = [
   { key: "similar", label: "近似重复" },
-  { key: "variant", label: "提示词变体" },
+  {
+    key: "variant",
+    label: "同词多 seed",
+    hint: "同一正面提示词、不同 seed 的生成结果",
+  },
   { key: "exact", label: "精确重复" },
 ];
 const summaryText = computed(() => {
@@ -93,7 +97,7 @@ function exportItems(items: { id: number }[]) {
 }
 
 function groupLabel(kind: string): string {
-  return kind === "exact" ? "精确重复" : kind === "similar" ? "近似重复" : "提示词变体";
+  return kind === "exact" ? "精确重复" : kind === "similar" ? "近似重复" : "同词多 seed";
 }
 
 function isKeep(group: DuplicateGroup, item: DuplicateItem): boolean {
@@ -353,6 +357,7 @@ onMounted(() => {
           :key="item.key"
           type="button"
           :class="{ active: duplicates.tab === item.key }"
+          :title="item.hint"
           @click="changeTab(item.key)"
         >
           {{ item.label }}
@@ -370,6 +375,12 @@ onMounted(() => {
         />
         <span>{{ duplicates.threshold }}</span>
       </label>
+      <span
+        v-if="duplicates.tab === 'variant'"
+        class="duplicate-tab-hint"
+      >
+        同一正面提示词、不同 seed 的生成结果
+      </span>
       <span class="duplicate-total">共 {{ duplicates.total.toLocaleString() }} 组</span>
     </div>
 
