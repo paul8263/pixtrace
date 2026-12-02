@@ -2498,11 +2498,13 @@ body.filmstrip-resizing {
 
 .compare-pair-field {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
   color: var(--text-faint);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .compare-pair-select {

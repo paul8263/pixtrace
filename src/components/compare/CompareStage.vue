@@ -154,7 +154,7 @@ function onWheel(event: WheelEvent) {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0 || props.viewport.scale <= 1) return;
+  if (event.button !== 0) return;
   dragging = true;
   lastX = event.clientX;
   lastY = event.clientY;

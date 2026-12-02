@@ -64,7 +64,7 @@ export function panViewport(
   baseWidth: number,
   baseHeight: number,
 ) {
-  if (viewport.scale <= MIN_SCALE || baseWidth <= 0 || baseHeight <= 0) return;
+  if (viewport.scale <= 0 || baseWidth <= 0 || baseHeight <= 0) return;
   viewport.cx -= dx / (baseWidth * viewport.scale);
   viewport.cy -= dy / (baseHeight * viewport.scale);
 }

@@ -89,7 +89,7 @@ function onWheel(event: WheelEvent) {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0 || active.value.scale <= 1) return;
+  if (event.button !== 0) return;
   dragging = true;
   lastX = event.clientX;
   lastY = event.clientY;
