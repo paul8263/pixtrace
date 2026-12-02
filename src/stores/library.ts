@@ -964,6 +964,7 @@ export const useLibraryStore = defineStore("library", () => {
       parseStatus: detail.parseStatus,
       modelName: detail.modelName,
       stars: detail.stars,
+      seed: detail.seed,
     };
   }
 

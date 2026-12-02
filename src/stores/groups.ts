@@ -16,6 +16,7 @@ export const useGroupsStore = defineStore("groups", () => {
   const loaded = ref(false);
   const error = ref<string | null>(null);
   const sort = ref<GroupSort>("count");
+  const multiSeed = ref(false);
   const initialized = ref(false);
 
   let requestId = 0;
@@ -34,6 +35,7 @@ export const useGroupsStore = defineStore("groups", () => {
     try {
       const page = await listPromptGroups({
         sort: sort.value,
+        multiSeed: multiSeed.value,
         offset: reset ? 0 : items.value.length,
         limit: PAGE_SIZE,
       });
@@ -65,6 +67,12 @@ export const useGroupsStore = defineStore("groups", () => {
     void load(true);
   }
 
+  function setMultiSeed(value: boolean) {
+    if (multiSeed.value === value) return;
+    multiSeed.value = value;
+    void load(true);
+  }
+
   function reset() {
     requestId += 1;
     items.value = [];
@@ -89,10 +97,12 @@ export const useGroupsStore = defineStore("groups", () => {
     loaded,
     error,
     sort,
+    multiSeed,
     hasMore,
     load,
     refresh,
     setSort,
+    setMultiSeed,
     reset,
     init,
   };

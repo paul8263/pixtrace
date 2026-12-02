@@ -24,11 +24,6 @@ const menu = ref<{ item: DuplicateItem; x: number; y: number } | null>(null);
 const base = computed(() => workspace.appInfo?.protocolBase ?? "");
 const tabs: { key: DuplicateTab; label: string; hint?: string }[] = [
   { key: "similar", label: "近似重复" },
-  {
-    key: "variant",
-    label: "同词多 seed",
-    hint: "同一正面提示词、不同 seed 的生成结果",
-  },
   { key: "exact", label: "精确重复" },
 ];
 const summaryText = computed(() => {
@@ -68,6 +63,7 @@ function toSummary(item: {
     parseStatus: item.parseStatus,
     modelName: item.modelName,
     stars: item.stars,
+    seed: null,
   };
 }
 
@@ -375,12 +371,6 @@ onMounted(() => {
         />
         <span>{{ duplicates.threshold }}</span>
       </label>
-      <span
-        v-if="duplicates.tab === 'variant'"
-        class="duplicate-tab-hint"
-      >
-        同一正面提示词、不同 seed 的生成结果
-      </span>
       <span class="duplicate-total">共 {{ duplicates.total.toLocaleString() }} 组</span>
     </div>
 

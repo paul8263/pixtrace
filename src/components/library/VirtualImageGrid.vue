@@ -252,6 +252,7 @@ function openContextMenu(
           :selected="selection.isSelected(cell.image.id)"
           :cache-epoch="workspace.cacheEpoch"
           :thumb-size="thumbSize"
+          :show-seed="Boolean(library.promptHash)"
           @open="open(cell.index)"
           @toggle-select="selection.toggle(cell.image.id)"
           @rate="library.setRating(cell.image.id, $event)"

@@ -53,6 +53,7 @@ fn setup() -> (tempfile::TempDir, Connection) {
     let mut conn = db::open(&dir.path().join("index.db")).unwrap();
 
     let mut red = sample_prompt("masterpiece, red dress, 1girl", "lowres");
+    red.seed = Some(1);
     red.model = Some("sd15.safetensors".to_string());
     red.sampler = Some("euler".to_string());
     make_image(&mut conn, "a-red.png", 10, red, false);
@@ -290,25 +291,18 @@ fn filters_and_sorts_by_rating() {
 #[test]
 fn groups_images_by_normalized_prompt() {
     let (_dir, mut conn) = setup();
-    make_image(
-        &mut conn,
-        "a-copy-old.png",
-        5,
-        sample_prompt("masterpiece, red dress, 1girl", "lowres"),
-        false,
-    );
-    make_image(
-        &mut conn,
-        "a-copy-new.png",
-        6,
-        sample_prompt("masterpiece, red dress, 1girl", "lowres"),
-        false,
-    );
+    let mut copy_old = sample_prompt("masterpiece, red dress, 1girl", "lowres");
+    copy_old.seed = Some(2);
+    make_image(&mut conn, "a-copy-old.png", 5, copy_old, false);
+    let mut copy_new = sample_prompt("masterpiece, red dress, 1girl", "lowres");
+    copy_new.seed = Some(3);
+    make_image(&mut conn, "a-copy-new.png", 6, copy_new, false);
 
     let by_count = groups::list(
         &conn,
         &GroupParams {
             sort: GroupSort::Count,
+            multi_seed: false,
             offset: 0,
             limit: 50,
         },
@@ -316,13 +310,28 @@ fn groups_images_by_normalized_prompt() {
     .unwrap();
     assert_eq!(by_count.total, 3);
     assert_eq!(by_count.items[0].count, 3);
+    assert_eq!(by_count.items[0].seed_count, 3);
     assert_eq!(by_count.items[0].sample, "masterpiece, red dress, 1girl");
     assert_eq!(by_count.items[0].cover_id, image_id(&conn, "a-red.png"));
+
+    let multi_seed = groups::list(
+        &conn,
+        &GroupParams {
+            sort: GroupSort::Count,
+            multi_seed: true,
+            offset: 0,
+            limit: 50,
+        },
+    )
+    .unwrap();
+    assert_eq!(multi_seed.total, 1);
+    assert_eq!(multi_seed.items[0].seed_count, 3);
 
     let by_recent = groups::list(
         &conn,
         &GroupParams {
             sort: GroupSort::Recent,
+            multi_seed: false,
             offset: 0,
             limit: 50,
         },

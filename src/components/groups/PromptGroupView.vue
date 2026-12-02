@@ -59,6 +59,22 @@ async function compareGroup(group: PromptGroup) {
           {{ groups.total.toLocaleString() }} 组
         </span>
       </div>
+      <div class="segmented group-filter">
+        <button
+          type="button"
+          :class="{ active: !groups.multiSeed }"
+          @click="groups.setMultiSeed(false)"
+        >
+          全部
+        </button>
+        <button
+          type="button"
+          :class="{ active: groups.multiSeed }"
+          @click="groups.setMultiSeed(true)"
+        >
+          仅多 seed
+        </button>
+      </div>
       <label class="sort-control">
         <span>排序</span>
         <select v-model="sortValue" class="sort-select">
@@ -123,7 +139,9 @@ async function compareGroup(group: PromptGroup) {
               loading="lazy"
               decoding="async"
             />
-            <span class="group-card-count">{{ group.count }} 张</span>
+            <span class="group-card-count">
+              {{ group.count }} 张 · {{ group.seedCount }} 个 seed
+            </span>
             <span class="group-card-body">
               <span class="group-card-prompt" :title="group.sample">
                 {{ group.sample }}

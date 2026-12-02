@@ -147,6 +147,7 @@ pub struct ImageRow {
     pub parse_status: String,
     pub model_name: Option<String>,
     pub stars: Option<i64>,
+    pub seed: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -668,7 +669,8 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
     let page_sql = format!(
         "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
                 i.parse_status, i.model_name,
-                (SELECT stars FROM image_rating WHERE rel_path = i.rel_path) AS stars
+                (SELECT stars FROM image_rating WHERE rel_path = i.rel_path) AS stars,
+                i.seed
          {from} WHERE {where_sql}
          ORDER BY {order_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}"
     );
@@ -685,6 +687,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
             parse_status: row.get(6)?,
             model_name: row.get(7)?,
             stars: row.get(8)?,
+            seed: row.get(9)?,
         })
     })?;
     let items = rows.collect::<rusqlite::Result<Vec<_>>>()?;

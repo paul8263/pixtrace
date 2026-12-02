@@ -207,6 +207,7 @@ export interface ImageSummary {
   parseStatus: string;
   modelName: string | null;
   stars: number | null;
+  seed: number | null;
 }
 
 export interface ImagePage {
@@ -271,6 +272,7 @@ export type GroupSort = "count" | "recent";
 
 export interface GroupParams {
   sort?: GroupSort;
+  multiSeed?: boolean;
   offset?: number;
   limit?: number;
 }
@@ -278,6 +280,7 @@ export interface GroupParams {
 export interface PromptGroup {
   promptHash: string;
   count: number;
+  seedCount: number;
   coverId: number;
   sample: string;
   latestMtimeNs: number;

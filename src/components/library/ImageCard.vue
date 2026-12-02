@@ -10,6 +10,7 @@ const props = defineProps<{
   selected?: boolean;
   cacheEpoch?: number;
   thumbSize?: number;
+  showSeed?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -74,6 +75,14 @@ const statusLabel = computed(() => {
       />
       <span v-else class="image-card-fallback">无法预览</span>
     </button>
+
+    <span
+      v-if="showSeed && image.seed != null"
+      class="image-card-seed"
+      title="生成 seed"
+    >
+      seed {{ image.seed }}
+    </span>
 
     <label
       class="image-card-select"
