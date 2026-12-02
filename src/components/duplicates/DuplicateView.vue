@@ -113,10 +113,6 @@ function deleteGroupDuplicates(group: DuplicateGroup) {
   library.requestDeleteSelection({ keepLabel: keepPath(group) });
 }
 
-function selectGroup(group: DuplicateGroup) {
-  selection.set(group.items.map((item) => item.id));
-}
-
 function changeTab(tab: DuplicateTab) {
   selection.clear();
   void duplicates.setTab(tab);
@@ -410,9 +406,6 @@ onMounted(() => {
             </button>
             <button class="button ghost" type="button" @click="exportItems(group.items)">
               导出组…
-            </button>
-            <button class="button ghost" type="button" @click="selectGroup(group)">
-              全选本组
             </button>
             <button
               class="button danger"
