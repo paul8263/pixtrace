@@ -90,16 +90,19 @@ const aspectWarning = computed(() => {
 const completeDetails = computed<ImageDetail[]>(() => {
   if (details.value.length !== selected.value.length) return [];
   const result: ImageDetail[] = [];
-  for (const item of details.value) {
-    if (!item) return [];
-    result.push(item);
+  for (let index = 0; index < details.value.length; index += 1) {
+    const detail = details.value[index];
+    const image = selected.value[index];
+    if (!detail || !image || detail.id !== image.id) return [];
+    result.push(detail);
   }
   return result;
 });
 
 function detailFor(image: ImageSummary): ImageDetail | null {
   const index = selected.value.findIndex((item) => item.id === image.id);
-  return index >= 0 ? (details.value[index] ?? null) : null;
+  const detail = index >= 0 ? (details.value[index] ?? null) : null;
+  return detail && detail.id === image.id ? detail : null;
 }
 
 const pairDetails = computed<
@@ -108,6 +111,18 @@ const pairDetails = computed<
   pairImages.value
     ? [detailFor(pairImages.value[0]), detailFor(pairImages.value[1])]
     : null,
+);
+
+const pairCompleteDetails = computed<ImageDetail[]>(() => {
+  const pair = pairImages.value;
+  if (!pair) return [];
+  const a = detailFor(pair[0]);
+  const b = detailFor(pair[1]);
+  return a && b ? [a, b] : [];
+});
+
+const tableDetails = computed(() =>
+  compare.mode === "side" ? completeDetails.value : pairCompleteDetails.value,
 );
 
 const wipePercent = computed({
@@ -421,8 +436,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
       />
 
       <DiffTable
-        v-if="diffTableOpen && completeDetails.length"
-        :items="completeDetails"
+        v-if="diffTableOpen && tableDetails.length"
+        :items="tableDetails"
+        :scope-label="compare.mode === 'side' ? '' : '基准 A / 对比 B'"
       />
 
       <div v-if="loading" class="compare-loading">正在加载参数…</div>

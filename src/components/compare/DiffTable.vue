@@ -4,6 +4,7 @@ import { copyText, type ImageDetail } from "@/api/backend";
 
 const props = defineProps<{
   items: ImageDetail[];
+  scopeLabel?: string;
 }>();
 
 const MIN_HEIGHT = 96;
@@ -238,6 +239,7 @@ onBeforeUnmount(() => {
     <header class="diff-head">
       <span class="diff-title">参数差异</span>
       <span class="diff-summary">{{ differentCount }} 项不同</span>
+      <span v-if="scopeLabel" class="diff-scope">{{ scopeLabel }}</span>
       <span class="diff-head-spacer" />
       <button
         v-if="expandableRows.length > 0"
