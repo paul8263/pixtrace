@@ -1,5 +1,6 @@
 pub mod batch;
 pub mod commands;
+pub mod diff;
 pub mod export;
 pub mod fingerprint;
 pub mod image_actions;
@@ -64,6 +65,7 @@ pub fn run() {
             commands::get_image_asset,
             commands::get_index_progress,
             commands::cancel_indexing,
+            diff::get_compare_diff,
             export::export_images,
             export::export_images_target,
             export::export_metadata,

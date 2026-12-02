@@ -298,6 +298,7 @@ pub fn clear_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
         });
     };
     thumbs::clear_cache(&workspace.root).map_err(|error| error.to_string())?;
+    crate::diff::clear_cache(&workspace.root).map_err(|error| error.to_string())?;
     thumbs::cache_stats(&workspace.root, &workspace.db_path, limit)
         .map_err(|error| error.to_string())
 }

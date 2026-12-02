@@ -29,6 +29,13 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Res
             }
             Err(_) => not_found("invalid image id"),
         },
+        ["diff", key] => {
+            if crate::diff::is_valid_key(key) {
+                serve_diff(app, key)
+            } else {
+                not_found("invalid diff key")
+            }
+        }
         _ => not_found("not found"),
     }
 }
@@ -50,6 +57,30 @@ fn serve_image<R: Runtime>(app: &AppHandle<R>, id: i64) -> Response<Vec<u8>> {
         bytes,
         "public, max-age=31536000, immutable",
     )
+}
+
+fn serve_diff<R: Runtime>(app: &AppHandle<R>, key: &str) -> Response<Vec<u8>> {
+    let state = app.state::<AppState>();
+    let root = {
+        let workspace = match state.workspace.lock() {
+            Ok(workspace) => workspace,
+            Err(_) => return internal_error("workspace lock poisoned"),
+        };
+        let Some(workspace) = workspace.as_ref() else {
+            return not_found("no workspace");
+        };
+        workspace.root.clone()
+    };
+    let path = crate::diff::cache_dir(&root).join(format!("{key}.png"));
+    match std::fs::read(&path) {
+        Ok(bytes) => response(
+            StatusCode::OK,
+            "image/png",
+            bytes,
+            "public, max-age=31536000, immutable",
+        ),
+        Err(_) => not_found("diff image missing"),
+    }
 }
 
 fn serve_thumb<R: Runtime>(app: &AppHandle<R>, id: i64, size: u32) -> Response<Vec<u8>> {

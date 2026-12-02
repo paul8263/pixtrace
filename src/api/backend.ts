@@ -331,6 +331,16 @@ export interface ImageDetail {
   albumIds: number[];
 }
 
+export interface CompareDiffResult {
+  key: string;
+  width: number;
+  height: number;
+  diffRatio: number;
+  identical: boolean;
+  aspectMismatch: boolean;
+  cached: boolean;
+}
+
 export interface ImageAsset {
   kind: string;
   text: string | null;
@@ -601,6 +611,9 @@ export const clearRating = (id: number) =>
 export const getImageDetail = (id: number) =>
   invoke<ImageDetail>("get_image_detail", { id });
 
+export const getCompareDiff = (aId: number, bId: number) =>
+  invoke<CompareDiffResult>("get_compare_diff", { aId, bId });
+
 export const getImageAsset = (id: number, kind: AssetKind) =>
   invoke<ImageAsset>("get_image_asset", { id, kind });
 
@@ -694,6 +707,10 @@ export async function pickDirectory(): Promise<string | null> {
 
 export function imageUrl(base: string, image: ImageSummary): string {
   return `${base}/image/${image.id}?v=${image.mtimeNs}`;
+}
+
+export function diffUrl(base: string, key: string): string {
+  return `${base}/diff/${key}`;
 }
 
 export function thumbUrlFor(

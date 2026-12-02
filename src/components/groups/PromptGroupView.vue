@@ -10,6 +10,7 @@ import { useCompareStore } from "@/stores/compare";
 import { useGroupsStore } from "@/stores/groups";
 import { useLibraryStore } from "@/stores/library";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { pickRecommendedCompare } from "@/utils/compareRecommend";
 
 const groups = useGroupsStore();
 const library = useLibraryStore();
@@ -42,10 +43,13 @@ function openGroup(group: PromptGroup) {
 async function compareGroup(group: PromptGroup) {
   const page = await searchImages({
     promptHash: group.promptHash,
-    sort: "path",
-    limit: 4,
+    sort: "rating",
+    limit: 500,
   });
-  compare.set(page.items);
+  const picks = pickRecommendedCompare(page.items);
+  if (picks.length < 2) return;
+  compare.setMode("side");
+  compare.set(picks);
   compare.open();
 }
 </script>
@@ -152,9 +156,10 @@ async function compareGroup(group: PromptGroup) {
             v-if="group.count >= 2"
             class="button ghost group-card-compare"
             type="button"
+            title="按评分、分辨率与 seed 多样性选择最多 4 张"
             @click.stop="compareGroup(group)"
           >
-            对比前 4 张
+            推荐对比
           </button>
         </article>
       </div>

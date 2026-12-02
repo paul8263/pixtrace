@@ -6,6 +6,7 @@ import {
   type PromptGroup,
 } from "@/api/backend";
 import { useCompareStore } from "@/stores/compare";
+import { pickRecommendedCompare } from "@/utils/compareRecommend";
 
 const props = defineProps<{
   group: PromptGroup;
@@ -43,11 +44,13 @@ async function compareFirst() {
   try {
     const page = await searchImages({
       promptHash: props.group.promptHash,
-      sort: "path",
-      limit: 4,
+      sort: "rating",
+      limit: 500,
     });
-    if (page.items.length >= 2) {
-      compare.set(page.items);
+    const picks = pickRecommendedCompare(page.items);
+    if (picks.length >= 2) {
+      compare.setMode("side");
+      compare.set(picks);
       compare.open();
     }
   } finally {
@@ -90,10 +93,11 @@ onBeforeUnmount(() => {
         <button
           class="button ghost"
           type="button"
+          title="按评分、分辨率与 seed 多样性选择最多 4 张"
           :disabled="comparing || group.count < 2"
           @click="compareFirst"
         >
-          {{ comparing ? "载入中…" : "对比前 4 张" }}
+          {{ comparing ? "载入中…" : "推荐对比" }}
         </button>
         <button class="button ghost" type="button" @click="emit('back')">
           返回分组
