@@ -2509,6 +2509,10 @@ body.filmstrip-resizing {
   max-width: 210px;
 }
 
+.compare-diff-toggle {
+  margin-left: auto;
+}
+
 .compare-sync {
   display: flex;
   align-items: center;
@@ -2733,7 +2737,7 @@ body.filmstrip-resizing {
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
+  cursor: default;
 }
 
 .compare-stage-label.left {

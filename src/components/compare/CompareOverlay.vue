@@ -48,6 +48,7 @@ const loading = ref(false);
 const error = ref<string | null>(null);
 const sync = ref(true);
 const resetToken = ref(0);
+const diffTableOpen = ref(true);
 const blinkInterval = ref(600);
 const reducedMotion =
   typeof window !== "undefined" &&
@@ -125,6 +126,7 @@ watch(
   () => compare.mode,
   () => {
     resetViews();
+    diffTableOpen.value = compare.mode === "side";
     if (compare.mode === "blink") {
       blinkPaused.value = Boolean(reducedMotion);
     }
@@ -246,6 +248,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             <select
               class="filter-select compare-pair-select"
               :value="pairImages[0].id"
+              :title="pairImages[0].relPath"
               @change="setPairSide(0, $event)"
             >
               <option
@@ -262,6 +265,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             <select
               class="filter-select compare-pair-select"
               :value="pairImages[1].id"
+              :title="pairImages[1].relPath"
               @change="setPairSide(1, $event)"
             >
               <option
@@ -335,6 +339,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             越亮的区域差异越大；差异图按较大图归一化到 2048px 以内。
           </span>
         </template>
+        <button
+          class="button ghost compare-diff-toggle"
+          type="button"
+          :aria-pressed="diffTableOpen"
+          @click="diffTableOpen = !diffTableOpen"
+        >
+          {{ diffTableOpen ? "收起参数差异" : "展开参数差异" }}
+        </button>
       </div>
 
       <div v-if="error" class="library-error">
@@ -374,7 +386,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         @contextmenu="openContextMenu"
       />
 
-      <DiffTable v-if="completeDetails.length" :items="completeDetails" />
+      <DiffTable
+        v-if="diffTableOpen && completeDetails.length"
+        :items="completeDetails"
+      />
 
       <div v-if="loading" class="compare-loading">正在加载参数…</div>
 
