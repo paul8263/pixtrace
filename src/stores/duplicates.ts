@@ -200,6 +200,11 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
     };
   }
 
+  function isKeepOverridden(group: DuplicateGroup): boolean {
+    const override = keepOverrides.value[groupKey(group)];
+    return override !== undefined && group.items.some((item) => item.id === override);
+  }
+
   function dispose() {
     unlistenProgress?.();
     unlistenProgress = null;
@@ -233,6 +238,7 @@ export const useDuplicatesStore = defineStore("duplicates", () => {
     groupKey,
     keepIdFor,
     setKeep,
+    isKeepOverridden,
     dispose,
   };
 });

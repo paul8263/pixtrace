@@ -334,6 +334,7 @@ async function exportResultList() {
         :count="library.deleteCount"
         :busy="library.deleting"
         :error="library.deleteError"
+        :keep-label="library.deleteKeepLabel"
         @cancel="library.cancelDelete()"
         @confirm="library.confirmDelete"
       />

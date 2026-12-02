@@ -4822,20 +4822,24 @@ body.diff-resizing {
   cursor: pointer;
 }
 
-.duplicate-item-keep {
+.duplicate-item-keep-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   align-self: flex-start;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
+  color: var(--text-faint);
   font-size: 10px;
-  text-align: left;
   cursor: pointer;
 }
 
-.duplicate-item-keep:hover {
-  text-decoration: underline;
+.duplicate-item-keep-option.active {
+  color: var(--cloud-amber);
+}
+
+.duplicate-item-keep-option input {
+  margin: 0;
+  accent-color: var(--cloud-amber);
+  cursor: pointer;
 }
 
 .duplicate-item-rating {
@@ -4847,4 +4851,15 @@ body.diff-resizing {
   border-radius: 4px;
   background: rgba(15, 16, 18, 0.68);
   pointer-events: none;
+}
+
+.delete-keep-note {
+  margin: 6px 0 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.delete-keep-note span {
+  color: var(--cloud-amber);
+  overflow-wrap: anywhere;
 }

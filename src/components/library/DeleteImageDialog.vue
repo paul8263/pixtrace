@@ -6,6 +6,7 @@ const props = defineProps<{
   count: number;
   busy: boolean;
   error: string | null;
+  keepLabel?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -16,13 +17,15 @@ const emit = defineEmits<{
 const mode = ref<"trash" | "permanent">("trash");
 const displayLabel = ref(props.label);
 const displayCount = ref(props.count);
+const displayKeepLabel = ref(props.keepLabel ?? null);
 
 watch(
-  () => [props.label, props.count] as const,
-  ([label, count]) => {
+  () => [props.label, props.count, props.keepLabel] as const,
+  ([label, count, keepLabel]) => {
     if (label) {
       displayLabel.value = label;
       displayCount.value = count;
+      displayKeepLabel.value = keepLabel ?? null;
     }
   },
 );
@@ -63,6 +66,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
           }}
         </h2>
         <p :title="displayLabel">{{ displayLabel }}</p>
+        <p v-if="displayKeepLabel" class="delete-keep-note">
+          将保留：<span :title="displayKeepLabel">{{ displayKeepLabel }}</span>
+        </p>
       </header>
 
       <div class="delete-body">

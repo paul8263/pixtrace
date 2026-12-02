@@ -35,7 +35,7 @@ export type RatingMode = "min" | "exact";
 export type LibraryViewMode = "grid" | "groups" | "wordcloud" | "duplicates";
 export type DeleteTarget =
   | { kind: "image"; image: ImageSummary; fromCompare?: boolean }
-  | { kind: "selection" };
+  | { kind: "selection"; keepLabel?: string };
 
 const emptyFilterOptions = (): FilterOptions => ({
   models: [],
@@ -297,6 +297,12 @@ export const useLibraryStore = defineStore("library", () => {
     }
     return "";
   });
+
+  const deleteKeepLabel = computed(() =>
+    deleteTarget.value?.kind === "selection"
+      ? (deleteTarget.value.keepLabel ?? null)
+      : null,
+  );
 
   function itemAt(index: number): ImageSummary | undefined {
     const page = pages.get(Math.floor(index / PAGE_SIZE));
@@ -1040,10 +1046,10 @@ export const useLibraryStore = defineStore("library", () => {
     deleteNotice.value = null;
   }
 
-  function requestDeleteSelection() {
+  function requestDeleteSelection(options?: { keepLabel?: string }) {
     if (selection.count === 0) return;
     contextMenu.value = null;
-    deleteTarget.value = { kind: "selection" };
+    deleteTarget.value = { kind: "selection", keepLabel: options?.keepLabel };
     deleteError.value = null;
     deleteNotice.value = null;
   }
@@ -1209,6 +1215,7 @@ export const useLibraryStore = defineStore("library", () => {
     deleteTarget,
     deleteCount,
     deleteLabel,
+    deleteKeepLabel,
     deleting,
     deleteError,
     deleteNotice,

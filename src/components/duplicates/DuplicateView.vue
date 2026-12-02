@@ -92,13 +92,6 @@ function exportItems(items: { id: number }[]) {
   );
 }
 
-function deleteDuplicates(ids: number[], keepId: number) {
-  const targets = ids.filter((id) => id !== keepId);
-  if (targets.length === 0) return;
-  selection.set(targets);
-  library.requestDeleteSelection();
-}
-
 function groupLabel(kind: string): string {
   return kind === "exact" ? "精确重复" : kind === "similar" ? "近似重复" : "提示词变体";
 }
@@ -107,12 +100,17 @@ function isKeep(group: DuplicateGroup, item: DuplicateItem): boolean {
   return duplicates.keepIdFor(group) === item.id;
 }
 
+function keepPath(group: DuplicateGroup): string {
+  const keep = duplicates.keepIdFor(group);
+  return group.items.find((item) => item.id === keep)?.relPath ?? "";
+}
+
 function deleteGroupDuplicates(group: DuplicateGroup) {
   const keep = duplicates.keepIdFor(group);
-  deleteDuplicates(
-    group.items.map((item) => item.id),
-    keep,
-  );
+  const targets = group.items.map((item) => item.id).filter((id) => id !== keep);
+  if (targets.length === 0) return;
+  selection.set(targets);
+  library.requestDeleteSelection({ keepLabel: keepPath(group) });
 }
 
 function selectGroup(group: DuplicateGroup) {
@@ -420,9 +418,10 @@ onMounted(() => {
               class="button danger"
               type="button"
               :disabled="group.items.length < 2"
+              :title="`将保留：${keepPath(group)}`"
               @click="deleteGroupDuplicates(group)"
             >
-              删除重复项…
+              删除其余 {{ (group.count - 1).toLocaleString() }} 张…
             </button>
           </div>
         </header>
@@ -453,14 +452,27 @@ onMounted(() => {
                 @change="selection.toggle(item.id)"
               />
             </label>
-            <button
-              v-if="!isKeep(group, item)"
-              class="duplicate-item-keep"
-              type="button"
-              @click.stop="duplicates.setKeep(group, item.id)"
+            <label
+              class="duplicate-item-keep-option"
+              :class="{ active: isKeep(group, item) }"
+              @click.stop
             >
-              设为保留
-            </button>
+              <input
+                type="radio"
+                :name="duplicates.groupKey(group)"
+                :checked="isKeep(group, item)"
+                @change="duplicates.setKeep(group, item.id)"
+              />
+              <span>
+                {{
+                  isKeep(group, item)
+                    ? duplicates.isKeepOverridden(group)
+                      ? "当前保留"
+                      : "建议保留"
+                    : "保留这张"
+                }}
+              </span>
+            </label>
           </div>
           <span v-if="group.items.length > 12" class="duplicate-more">
             另有 {{ group.items.length - 12 }} 张
