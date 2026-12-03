@@ -1,6 +1,6 @@
 [package]
 name = "pixtrace"
-version = "0.3.0"
+version = "0.3.1"
 description = "PixTrace - local AI-generated image browser"
 authors = ["PixTrace"]
 edition = "2021"
