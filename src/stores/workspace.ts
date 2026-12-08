@@ -73,7 +73,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       if (workspace.value) {
         await useLibraryStore().resetWorkspace(workspace.value.root);
         useGroupsStore().reset();
-        await organize.refresh();
       } else {
         organize.reset();
       }
@@ -238,14 +237,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
-  async function refreshRecent() {
-    try {
-      recentWorkspaces.value = await getRecentWorkspaces();
-    } catch {
-      // Keep the previous list when the backend is not ready yet.
-    }
-  }
-
   return {
     appInfo,
     workspace,
@@ -276,6 +267,5 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     clearError,
     removeRecent,
     setRecentPinned,
-    refreshRecent,
   };
 });

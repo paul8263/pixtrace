@@ -9,12 +9,20 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::commands::{workspace_info, AppState, Workspace};
+use crate::commands::{workspace_info, workspace_info_from, AppState};
+use crate::index::db;
 use crate::index::query::{self, SearchParams};
 use crate::organize;
 use crate::ratings;
 
 const CHUNK_SIZE: usize = 1000;
+
+/// 批量任务使用独立的数据库连接，文件删除/移动等慢操作不再长期持有工作区写锁。
+struct BatchWorkspace {
+    root: PathBuf,
+    db_path: PathBuf,
+    db: Connection,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
@@ -344,19 +352,18 @@ fn batch_set_tags_impl(
                     return Ok((applied, Vec::new(), true, Some(UndoAction::Tags(undo))));
                 }
                 let tx = workspace.db.unchecked_transaction()?;
-                for image in chunk {
-                    let mut statement = tx
-                        .prepare(
-                            "SELECT tag_id FROM image_tag
+                let mut previous_statement = tx
+                    .prepare(
+                        "SELECT tag_id FROM image_tag
                          WHERE rel_path = ?1 ORDER BY tag_id",
-                        )
-                        .map_err(string_error)?;
-                    let previous = statement
+                    )
+                    .map_err(string_error)?;
+                for image in chunk {
+                    let previous = previous_statement
                         .query_map([&image.rel_path], |row| row.get(0))
                         .map_err(string_error)?
                         .collect::<rusqlite::Result<Vec<i64>>>()
                         .map_err(string_error)?;
-                    drop(statement);
                     undo.push((image.rel_path.clone(), previous));
                     for tag_id in &remove {
                         tx.execute(
@@ -375,6 +382,7 @@ fn batch_set_tags_impl(
                     }
                     applied += 1;
                 }
+                drop(previous_statement);
                 tx.commit().map_err(string_error)?;
                 update_progress(app, "批量标签", images.len() as u64, applied, 0, false);
             }
@@ -543,7 +551,7 @@ fn run_batch<F>(
 where
     F: FnOnce(
         &AppHandle,
-        &Workspace,
+        &BatchWorkspace,
         &[ImageRef],
         Arc<AtomicBool>,
     ) -> Result<(u64, Vec<BatchFailure>, bool, Option<UndoAction>)>,
@@ -551,6 +559,13 @@ where
     let state = app.state::<AppState>();
     let Some(cancel) = state.batch.begin() else {
         return Err("已有批量任务正在进行".to_string());
+    };
+    let _rescan_guard = match state.rescan_lock.lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            state.batch.finish();
+            return Err("索引任务锁已损坏".to_string());
+        }
     };
     set_progress(
         app,
@@ -566,14 +581,19 @@ where
     );
 
     let result = (|| -> Result<BatchResult> {
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| anyhow::anyhow!("工作区状态锁已损坏"))?;
-        let Some(workspace) = workspace.as_ref() else {
-            bail!("尚未打开工作目录");
+        let (root, db_path) = {
+            let workspace = state
+                .workspace
+                .lock()
+                .map_err(|_| anyhow::anyhow!("工作区状态锁已损坏"))?;
+            let Some(workspace) = workspace.as_ref() else {
+                bail!("尚未打开工作目录");
+            };
+            (workspace.root.clone(), workspace.db_path.clone())
         };
-        let images = resolve_target_images(&workspace.db, &target)?;
+        let generation = state.workspace_generation();
+        let connection = db::open(&db_path)?;
+        let images = resolve_target_images(&connection, &target)?;
         let total = images.len() as u64;
         set_progress(
             app,
@@ -587,8 +607,17 @@ where
                 canceled: false,
             },
         );
-        let (applied, failed, canceled, undo) = task(app, workspace, &images, cancel)?;
+        let workspace = BatchWorkspace {
+            root,
+            db_path,
+            db: connection,
+        };
+        let (applied, failed, canceled, undo) = task(app, &workspace, &images, cancel)?;
+        if state.workspace_generation() != generation {
+            bail!("工作区已切换，批量任务已取消");
+        }
         if applied > 0 {
+            state.fingerprint.bump_revision();
             if let Some(action) = undo {
                 state.batch.set_undo(UndoEntry {
                     label: label.to_string(),
@@ -757,6 +786,10 @@ fn now_secs() -> i64 {
 
 fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
     let state = app.state::<AppState>();
+    let _rescan_guard = state
+        .rescan_lock
+        .lock()
+        .map_err(|_| "索引任务锁已损坏".to_string())?;
     let Some(entry) = state.batch.take_undo() else {
         return Err("没有可撤销的批量操作".to_string());
     };
@@ -776,12 +809,22 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
         },
     );
     let result = (|| -> Result<BatchResult> {
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| anyhow::anyhow!("工作区状态锁已损坏"))?;
-        let Some(workspace) = workspace.as_ref() else {
-            bail!("尚未打开工作目录");
+        let (root, db_path) = {
+            let workspace = state
+                .workspace
+                .lock()
+                .map_err(|_| anyhow::anyhow!("工作区状态锁已损坏"))?;
+            let Some(workspace) = workspace.as_ref() else {
+                bail!("尚未打开工作目录");
+            };
+            (workspace.root.clone(), workspace.db_path.clone())
+        };
+        let generation = state.workspace_generation();
+        let connection = db::open(&db_path)?;
+        let workspace = BatchWorkspace {
+            root,
+            db_path,
+            db: connection,
         };
         let needs_workspace = matches!(
             &entry.action,
@@ -877,10 +920,16 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
             UndoAction::Trash { rel_paths } => {
                 undo_trash(&workspace.root, &workspace.db, &rel_paths)?
             }
-            UndoAction::Paths(moves) => undo_path_moves(workspace, &moves)?,
+            UndoAction::Paths(moves) => undo_path_moves(&workspace, &moves)?,
         };
+        if state.workspace_generation() != generation {
+            bail!("工作区已切换，撤销任务已取消");
+        }
+        if applied > 0 {
+            state.fingerprint.bump_revision();
+        }
         if needs_workspace {
-            emit_workspace_changed(app, workspace);
+            emit_workspace_changed(app, &workspace);
         }
         if let Err(error) = app.emit("index:changed", ()) {
             tracing::warn!(%error, "batch undo index change event failed");
@@ -989,10 +1038,6 @@ fn batch_delete_impl(
     permanent: bool,
 ) -> Result<BatchResult, String> {
     let state = app.state::<AppState>();
-    let _guard = state
-        .rescan_lock
-        .lock()
-        .map_err(|_| "索引任务锁已损坏".to_string())?;
     state.indexer.stop();
 
     let result = run_batch(
@@ -1058,6 +1103,10 @@ fn batch_delete_impl(
         },
     );
 
+    let _rescan_guard = state
+        .rescan_lock
+        .lock()
+        .map_err(|_| "索引任务锁已损坏".to_string())?;
     let (pending, info) = {
         let workspace = state
             .workspace
@@ -1214,52 +1263,48 @@ fn preview_rename_impl(
     template: &str,
 ) -> Result<RenamePreview, String> {
     let state = app.state::<AppState>();
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-    let images =
-        resolve_target_images(&workspace.db, &target).map_err(|error| error.to_string())?;
-    let mut conflicts = 0u64;
-    let mut items = Vec::new();
-    for (index, image) in images.iter().enumerate() {
-        let new_rel = match rename_rel_path(&workspace.db, image, template, index + 1) {
-            Ok(new_rel) => new_rel,
-            Err(error) => {
+    state
+        .with_read(|connection, root| {
+            let images = resolve_target_images(connection, &target)?;
+            let mut conflicts = 0u64;
+            let mut items = Vec::new();
+            for (index, image) in images.iter().enumerate() {
+                let new_rel = match rename_rel_path(connection, image, template, index + 1) {
+                    Ok(new_rel) => new_rel,
+                    Err(error) => {
+                        if items.len() < 100 {
+                            items.push(RenamePreviewItem {
+                                id: image.id,
+                                rel_path: image.rel_path.clone(),
+                                new_rel_path: String::new(),
+                                conflict: false,
+                                error: Some(error.to_string()),
+                            });
+                        }
+                        continue;
+                    }
+                };
+                let conflict = rename_conflicts(connection, root, image.id, &new_rel);
+                if conflict {
+                    conflicts += 1;
+                }
                 if items.len() < 100 {
                     items.push(RenamePreviewItem {
                         id: image.id,
                         rel_path: image.rel_path.clone(),
-                        new_rel_path: String::new(),
-                        conflict: false,
-                        error: Some(error.to_string()),
+                        new_rel_path: new_rel,
+                        conflict,
+                        error: None,
                     });
                 }
-                continue;
             }
-        };
-        let conflict = rename_conflicts(&workspace.db, &workspace.root, image.id, &new_rel);
-        if conflict {
-            conflicts += 1;
-        }
-        if items.len() < 100 {
-            items.push(RenamePreviewItem {
-                id: image.id,
-                rel_path: image.rel_path.clone(),
-                new_rel_path: new_rel,
-                conflict,
-                error: None,
-            });
-        }
-    }
-    Ok(RenamePreview {
-        total: images.len() as u64,
-        conflicts,
-        items,
-    })
+            Ok(RenamePreview {
+                total: images.len() as u64,
+                conflicts,
+                items,
+            })
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn batch_rename_impl(
@@ -1322,7 +1367,7 @@ fn batch_rename_impl(
 }
 
 fn move_image_file(
-    workspace: &Workspace,
+    workspace: &BatchWorkspace,
     id: i64,
     from_rel: &str,
     desired_rel: &Path,
@@ -1536,7 +1581,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-fn undo_path_moves(workspace: &Workspace, moves: &[PathMove]) -> Result<u64> {
+fn undo_path_moves(workspace: &BatchWorkspace, moves: &[PathMove]) -> Result<u64> {
     let mut restored = 0u64;
     for item in moves.iter().rev() {
         let source = workspace.root.join(&item.to_rel);
@@ -1565,8 +1610,8 @@ fn path_key(path: &Path) -> String {
     value.to_ascii_lowercase()
 }
 
-fn emit_workspace_changed(app: &AppHandle, workspace: &Workspace) {
-    if let Ok(info) = workspace_info(workspace) {
+fn emit_workspace_changed(app: &AppHandle, workspace: &BatchWorkspace) {
+    if let Ok(info) = workspace_info_from(&workspace.db, &workspace.root, &workspace.db_path) {
         if let Err(error) = app.emit("workspace:changed", &info) {
             tracing::warn!(%error, "workspace change event failed");
         }

@@ -1,17 +1,19 @@
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use fs2::FileExt;
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Semaphore;
 
 use crate::batch;
 use crate::fingerprint;
 use crate::index::groups::{self, GroupPage, GroupParams};
-use crate::index::query::{self, FilterOptions, SearchParams, SearchResult, Sort};
+use crate::index::query::{self, FilterOptions, SearchParams, SearchResult};
 use crate::index::{db, writer};
 use crate::indexer::{IndexProgress, Indexer};
 use crate::organize;
@@ -23,8 +25,17 @@ use crate::settings::{self, Settings};
 use crate::stats;
 use crate::thumbs::{self, CacheStats};
 use crate::watcher::WorkspaceWatcher;
+use crate::wordcloud;
 
 const PROMPT_TOKEN_LIMIT_CHARS: usize = 20_000;
+const READ_POOL_MAX: usize = 4;
+
+fn protocol_concurrency() -> usize {
+    std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(2)
+        .clamp(2, 8)
+}
 
 pub struct Workspace {
     pub root: PathBuf,
@@ -33,16 +44,93 @@ pub struct Workspace {
     _lock: std::fs::File,
 }
 
+struct ReadPoolInner {
+    db_path: Option<PathBuf>,
+    connections: Vec<Connection>,
+}
+
+/// 复用只读连接的简单连接池。读命令不再长期持有 workspace 写锁，
+/// 长任务（统计、提示词分析、重复分组）不会阻塞搜索和缩略图查询。
+pub struct ReadPool {
+    inner: Mutex<ReadPoolInner>,
+}
+
+impl Default for ReadPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReadPool {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(ReadPoolInner {
+                db_path: None,
+                connections: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn reset(&self, db_path: &Path) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.db_path = Some(db_path.to_path_buf());
+            inner.connections.clear();
+        }
+    }
+
+    fn acquire(&self, db_path: &Path) -> anyhow::Result<Connection> {
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| anyhow::anyhow!("数据库连接池锁已损坏"))?;
+            if inner.db_path.as_deref() != Some(db_path) {
+                inner.db_path = Some(db_path.to_path_buf());
+                inner.connections.clear();
+            }
+            if let Some(connection) = inner.connections.pop() {
+                return Ok(connection);
+            }
+        }
+        db::open_read(db_path)
+    }
+
+    fn release(&self, db_path: &Path, connection: Connection) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if inner.db_path.as_deref() == Some(db_path) && inner.connections.len() < READ_POOL_MAX
+            {
+                inner.connections.push(connection);
+            }
+        }
+    }
+
+    pub fn with<T>(
+        &self,
+        db_path: &Path,
+        task: impl FnOnce(&Connection) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let connection = self.acquire(db_path)?;
+        let result = task(&connection);
+        self.release(db_path, connection);
+        result
+    }
+}
+
 pub struct AppState {
     pub paths: Paths,
     pub settings: Mutex<Settings>,
     pub workspace: Mutex<Option<Workspace>>,
+    pub read_pool: ReadPool,
+    pub workspace_generation: AtomicU64,
+    pub protocol_limiter: Arc<Semaphore>,
     pub indexer: Indexer,
     pub exporter: crate::export::Exporter,
     pub rating_snapshot: ratings::RatingSnapshot,
+    pub organize_snapshots: organize::OrganizeSnapshotService,
     pub batch: batch::BatchService,
     pub fingerprint: fingerprint::FingerprintService,
     pub stats: stats::StatsService,
+    pub wordcloud: wordcloud::WordCloudService,
     pub watcher: WorkspaceWatcher,
     pub rescan_lock: Mutex<()>,
 }
@@ -53,15 +141,53 @@ impl AppState {
             paths,
             settings: Mutex::new(settings),
             workspace: Mutex::new(None),
+            read_pool: ReadPool::new(),
+            workspace_generation: AtomicU64::new(0),
+            protocol_limiter: Arc::new(Semaphore::new(protocol_concurrency())),
             indexer: Indexer::new(),
             exporter: crate::export::Exporter::new(),
             rating_snapshot: ratings::RatingSnapshot::default(),
+            organize_snapshots: organize::OrganizeSnapshotService::new(),
             batch: batch::BatchService::default(),
             fingerprint: fingerprint::FingerprintService::default(),
             stats: stats::StatsService::default(),
+            wordcloud: wordcloud::WordCloudService::new(),
             watcher: WorkspaceWatcher::new(),
             rescan_lock: Mutex::new(()),
         }
+    }
+
+    pub fn read_paths(&self) -> Option<(PathBuf, PathBuf)> {
+        let workspace = self.workspace.lock().ok()?;
+        let workspace = workspace.as_ref()?;
+        Some((workspace.root.clone(), workspace.db_path.clone()))
+    }
+
+    pub fn workspace_generation(&self) -> u64 {
+        self.workspace_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn with_read<T>(
+        &self,
+        task: impl FnOnce(&Connection, &Path) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let (root, db_path) = self
+            .read_paths()
+            .ok_or_else(|| anyhow::anyhow!("尚未打开工作目录"))?;
+        self.read_pool
+            .with(&db_path, |connection| task(connection, &root))
+    }
+
+    pub fn with_read_opt<T>(
+        &self,
+        task: impl FnOnce(&Connection, &Path) -> anyhow::Result<T>,
+    ) -> anyhow::Result<Option<T>> {
+        let Some((root, db_path)) = self.read_paths() else {
+            return Ok(None);
+        };
+        self.read_pool
+            .with(&db_path, |connection| task(connection, &root))
+            .map(Some)
     }
 }
 
@@ -382,49 +508,6 @@ pub async fn delete_images(
 }
 
 #[tauri::command]
-pub async fn list_images(
-    app: AppHandle,
-    offset: Option<u32>,
-    limit: Option<u32>,
-) -> Result<SearchResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        list_images_impl(state, offset, limit)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-fn list_images_impl(
-    state: State<'_, AppState>,
-    offset: Option<u32>,
-    limit: Option<u32>,
-) -> Result<SearchResult, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(SearchResult {
-            items: Vec::new(),
-            total: 0,
-            warnings: Vec::new(),
-        });
-    };
-    query::search(
-        &workspace.db,
-        &SearchParams {
-            query: String::new(),
-            sort: Sort::Path,
-            offset: offset.unwrap_or(0),
-            limit: limit.unwrap_or(200).clamp(1, 500),
-            ..Default::default()
-        },
-    )
-    .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
 pub async fn search_images(app: AppHandle, params: SearchParams) -> Result<SearchResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -438,24 +521,21 @@ fn search_images_impl(
     state: State<'_, AppState>,
     params: SearchParams,
 ) -> Result<SearchResult, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(SearchResult {
-            items: Vec::new(),
-            total: 0,
-            warnings: Vec::new(),
-        });
-    };
     let params = SearchParams {
         model: params.model.filter(|value| !value.is_empty()),
         sampler: params.sampler.filter(|value| !value.is_empty()),
         limit: params.limit.clamp(1, 500),
         ..params
     };
-    query::search(&workspace.db, &params).map_err(|error| error.to_string())
+    match state.with_read_opt(|connection, _| query::search(connection, &params)) {
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => Ok(SearchResult {
+            items: Vec::new(),
+            total: 0,
+            warnings: Vec::new(),
+        }),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -472,19 +552,16 @@ fn list_image_ids_impl(
     state: State<'_, AppState>,
     params: SearchParams,
 ) -> Result<Vec<i64>, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(Vec::new());
-    };
     let params = SearchParams {
         model: params.model.filter(|value| !value.is_empty()),
         sampler: params.sampler.filter(|value| !value.is_empty()),
         ..params
     };
-    query::list_ids(&workspace.db, &params).map_err(|error| error.to_string())
+    match state.with_read_opt(|connection, _| query::list_ids(connection, &params)) {
+        Ok(Some(ids)) => Ok(ids),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -498,14 +575,20 @@ pub async fn get_filter_options(app: AppHandle) -> Result<FilterOptions, String>
 }
 
 fn get_filter_options_impl(state: State<'_, AppState>) -> Result<FilterOptions, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(FilterOptions::default());
-    };
-    query::filter_options(&workspace.db).map_err(|error| error.to_string())
+    let result = state.with_read_opt(|connection, root| {
+        let key = stats::revision_key(connection, root)?;
+        if let Some(cached) = state.stats.get_filter_options(&key) {
+            return Ok(cached);
+        }
+        let options = query::filter_options(connection)?;
+        state.stats.set_filter_options(key, options.clone());
+        Ok(options)
+    });
+    match result {
+        Ok(Some(options)) => Ok(options),
+        Ok(None) => Ok(FilterOptions::default()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -522,17 +605,14 @@ fn list_prompt_groups_impl(
     state: State<'_, AppState>,
     params: GroupParams,
 ) -> Result<GroupPage, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(GroupPage {
+    match state.with_read_opt(|connection, _| groups::list(connection, &params)) {
+        Ok(Some(page)) => Ok(page),
+        Ok(None) => Ok(GroupPage {
             items: Vec::new(),
             total: 0,
-        });
-    };
-    groups::list(&workspace.db, &params).map_err(|error| error.to_string())
+        }),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -599,84 +679,77 @@ fn tokenize_prompt_preview(text: &str) -> (Vec<prompt::tokenize::PromptToken>, b
 }
 
 fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDetail, String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-
-    let mut detail = workspace
-        .db
-        .query_row(
-            "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
-                    i.format, i.parse_status, i.parse_error, i.positive_prompt,
-                    i.negative_prompt, i.model_name, i.loras, i.sampler, i.steps,
-                    i.cfg, i.seed, i.indexed_at,
-                    a.prompt_json IS NOT NULL, a.workflow_json IS NOT NULL,
-                    a.raw_text IS NOT NULL,
-                    (SELECT stars FROM image_rating WHERE rel_path = i.rel_path),
-                    i.metadata_source
-             FROM image i
-             LEFT JOIN image_asset a ON a.image_id = i.id
-             WHERE i.id = ?1 AND i.deleted_at IS NULL",
-            [id],
-            |row| {
-                Ok(ImageDetail {
-                    id: row.get(0)?,
-                    rel_path: row.get(1)?,
-                    file_size: row.get(2)?,
-                    mtime_ns: row.get(3)?,
-                    width: row.get(4)?,
-                    height: row.get(5)?,
-                    format: row.get(6)?,
-                    metadata_source: row.get(22)?,
-                    parse_status: row.get(7)?,
-                    parse_error: row.get(8)?,
-                    positive_prompt: row.get(9)?,
-                    negative_prompt: row.get(10)?,
-                    positive_tokens: Vec::new(),
-                    negative_tokens: Vec::new(),
-                    positive_tokens_truncated: false,
-                    negative_tokens_truncated: false,
-                    model_name: row.get(11)?,
-                    loras: row.get(12)?,
-                    sampler: row.get(13)?,
-                    steps: row.get(14)?,
-                    cfg: row.get(15)?,
-                    seed: row.get(16)?,
-                    indexed_at: row.get(17)?,
-                    has_prompt_json: row.get(18)?,
-                    has_workflow_json: row.get(19)?,
-                    has_raw_text: row.get(20)?,
-                    stars: row.get(21)?,
-                    tags: Vec::new(),
-                    favorite: false,
-                    album_ids: Vec::new(),
-                })
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    if let Some(text) = detail.positive_prompt.as_deref() {
-        let (tokens, truncated) = tokenize_prompt_preview(text);
-        detail.positive_tokens = tokens;
-        detail.positive_tokens_truncated = truncated;
-    }
-    if let Some(text) = detail.negative_prompt.as_deref() {
-        let (tokens, truncated) = tokenize_prompt_preview(text);
-        detail.negative_tokens = tokens;
-        detail.negative_tokens_truncated = truncated;
-    }
-    match organize::image_organize_by_rel_path(&workspace.db, &detail.rel_path) {
-        Ok(organize) => {
-            detail.tags = organize.tags;
-            detail.favorite = organize.favorite;
-            detail.album_ids = organize.album_ids;
-        }
-        Err(error) => tracing::warn!(%error, "image organize lookup failed"),
-    }
-    Ok(detail)
+    state
+        .with_read(|connection, _| {
+            let mut detail = connection.query_row(
+                "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
+                        i.format, i.parse_status, i.parse_error, i.positive_prompt,
+                        i.negative_prompt, i.model_name, i.loras, i.sampler, i.steps,
+                        i.cfg, i.seed, i.indexed_at,
+                        a.prompt_json IS NOT NULL, a.workflow_json IS NOT NULL,
+                        a.raw_text IS NOT NULL,
+                        (SELECT stars FROM image_rating WHERE rel_path = i.rel_path),
+                        i.metadata_source
+                 FROM image i
+                 LEFT JOIN image_asset a ON a.image_id = i.id
+                 WHERE i.id = ?1 AND i.deleted_at IS NULL",
+                [id],
+                |row| {
+                    Ok(ImageDetail {
+                        id: row.get(0)?,
+                        rel_path: row.get(1)?,
+                        file_size: row.get(2)?,
+                        mtime_ns: row.get(3)?,
+                        width: row.get(4)?,
+                        height: row.get(5)?,
+                        format: row.get(6)?,
+                        metadata_source: row.get(22)?,
+                        parse_status: row.get(7)?,
+                        parse_error: row.get(8)?,
+                        positive_prompt: row.get(9)?,
+                        negative_prompt: row.get(10)?,
+                        positive_tokens: Vec::new(),
+                        negative_tokens: Vec::new(),
+                        positive_tokens_truncated: false,
+                        negative_tokens_truncated: false,
+                        model_name: row.get(11)?,
+                        loras: row.get(12)?,
+                        sampler: row.get(13)?,
+                        steps: row.get(14)?,
+                        cfg: row.get(15)?,
+                        seed: row.get(16)?,
+                        indexed_at: row.get(17)?,
+                        has_prompt_json: row.get(18)?,
+                        has_workflow_json: row.get(19)?,
+                        has_raw_text: row.get(20)?,
+                        stars: row.get(21)?,
+                        tags: Vec::new(),
+                        favorite: false,
+                        album_ids: Vec::new(),
+                    })
+                },
+            )?;
+            if let Some(text) = detail.positive_prompt.as_deref() {
+                let (tokens, truncated) = tokenize_prompt_preview(text);
+                detail.positive_tokens = tokens;
+                detail.positive_tokens_truncated = truncated;
+            }
+            if let Some(text) = detail.negative_prompt.as_deref() {
+                let (tokens, truncated) = tokenize_prompt_preview(text);
+                detail.negative_tokens = tokens;
+                detail.negative_tokens_truncated = truncated;
+            }
+            match organize::image_organize_by_rel_path(connection, &detail.rel_path) {
+                Ok(organize) => {
+                    detail.tags = organize.tags;
+                    detail.favorite = organize.favorite;
+                    detail.album_ids = organize.album_ids;
+                }
+                Err(error) => tracing::warn!(%error, "image organize lookup failed"),
+            }
+            Ok(detail)
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -701,19 +774,13 @@ fn get_image_asset_impl(
         _ => return Err(format!("未知的资源类型: {kind}")),
     };
     let query = format!("SELECT {column} FROM image_asset WHERE image_id = ?1");
-    let blob: Option<Vec<u8>> = {
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| "工作区状态锁已损坏".to_string())?;
-        let Some(workspace) = workspace.as_ref() else {
-            return Err("尚未打开工作目录".to_string());
-        };
-        workspace
-            .db
-            .query_row(&query, [id], |row| row.get(0))
-            .map_err(|error| error.to_string())?
-    };
+    let blob: Option<Vec<u8>> = state
+        .with_read(|connection, _| {
+            connection
+                .query_row(&query, [id], |row| row.get(0))
+                .map_err(Into::into)
+        })
+        .map_err(|error| error.to_string())?;
     let text = blob
         .map(|blob| writer::decompress(&blob))
         .transpose()
@@ -889,6 +956,7 @@ fn delete_images_impl(
         state.indexer.start(app.clone(), root, db_path);
     }
     if deleted > 0 {
+        state.fingerprint.bump_revision();
         if let Err(error) = app.emit("workspace:changed", &info) {
             tracing::warn!(%error, "workspace change event failed");
         }
@@ -925,7 +993,9 @@ fn open_workspace_impl(app: &AppHandle, path: PathBuf) -> anyhow::Result<Workspa
 
     let state = app.state::<AppState>();
     state.rating_snapshot.flush();
+    state.organize_snapshots.flush();
     state.batch.clear_undo();
+    state.batch.stop();
     state.fingerprint.stop();
     state.watcher.stop();
     state.indexer.stop();
@@ -1024,6 +1094,10 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
         db: conn,
         _lock: lock_file,
     });
+    state.read_pool.reset(&db_path);
+    crate::protocol::clear_root_cache();
+    state.workspace_generation.fetch_add(1, Ordering::SeqCst);
+    state.fingerprint.bump_revision();
     state.indexer.start(app.clone(), root.clone(), db_path);
     if watch_enabled {
         if let Err(error) = state.watcher.start(app.clone(), root) {
@@ -1082,37 +1156,41 @@ fn rescan_current_impl(app: &AppHandle) -> anyhow::Result<WorkspaceInfo> {
         .map_err(|_| anyhow::anyhow!("索引任务锁已损坏"))?;
     state.indexer.stop();
 
-    let (info, root, db_path, needs_index) = {
-        let mut workspace = state
+    let (root, db_path) = {
+        let workspace = state
             .workspace
             .lock()
             .map_err(|_| anyhow::anyhow!("工作区状态锁已损坏"))?;
-        let Some(workspace) = workspace.as_mut() else {
+        let Some(workspace) = workspace.as_ref() else {
             anyhow::bail!("尚未打开工作目录");
         };
-        let summary = scanner::scan(&workspace.root, &mut workspace.db)?;
-        let now = now_secs();
-        workspace.db.execute(
-            "INSERT INTO meta(key, value) VALUES('last_scan_at', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![now.to_string()],
-        )?;
-        let pending: i64 = workspace.db.query_row(
-            "SELECT COUNT(*) FROM image
-             WHERE parse_status = 'pending' AND deleted_at IS NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        let info = workspace_info(workspace)?;
-        let needs_index = summary.changed > 0 || summary.deleted > 0 || pending > 0;
-        (
-            info,
-            workspace.root.clone(),
-            workspace.db_path.clone(),
-            needs_index,
-        )
+        (workspace.root.clone(), workspace.db_path.clone())
     };
+    let generation = state.workspace_generation();
+    let mut conn = db::open(&db_path)?;
+    let summary = scanner::scan(&root, &mut conn)?;
+    let now = now_secs();
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES('last_scan_at', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![now.to_string()],
+    )?;
+    let pending: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM image
+         WHERE parse_status = 'pending' AND deleted_at IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    let info = workspace_info_from(&conn, &root, &db_path)?;
+    let needs_index = summary.changed > 0 || summary.deleted > 0 || pending > 0;
+    drop(conn);
 
+    if state.workspace_generation() != generation {
+        anyhow::bail!("工作区已切换，扫描结果已丢弃");
+    }
+    if summary.changed > 0 || summary.deleted > 0 {
+        state.fingerprint.bump_revision();
+    }
     if needs_index {
         state.indexer.start(app.clone(), root, db_path);
     }
@@ -1149,8 +1227,15 @@ fn rebuild_index_impl(app: &AppHandle) -> anyhow::Result<()> {
 }
 
 pub(crate) fn workspace_info(workspace: &Workspace) -> anyhow::Result<WorkspaceInfo> {
-    let scanned_at = workspace
-        .db
+    workspace_info_from(&workspace.db, &workspace.root, &workspace.db_path)
+}
+
+pub(crate) fn workspace_info_from(
+    connection: &Connection,
+    root: &Path,
+    db_path: &Path,
+) -> anyhow::Result<WorkspaceInfo> {
+    let scanned_at = connection
         .query_row(
             "SELECT value FROM meta WHERE key = 'last_scan_at'",
             [],
@@ -1160,12 +1245,12 @@ pub(crate) fn workspace_info(workspace: &Workspace) -> anyhow::Result<WorkspaceI
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     Ok(WorkspaceInfo {
-        root: display_path(&workspace.root),
-        image_count: scanner::count_images(&workspace.db)?,
-        db_path: workspace.db_path.display().to_string(),
-        schema_version: db::schema_version(&workspace.db)?,
+        root: display_path(root),
+        image_count: scanner::count_images(connection)?,
+        db_path: db_path.display().to_string(),
+        schema_version: db::schema_version(connection)?,
         scanned_at,
-        warning: workspace_warning(&workspace.root),
+        warning: workspace_warning(root),
     })
 }
 

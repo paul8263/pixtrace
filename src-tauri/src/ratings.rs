@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -11,9 +12,16 @@ use crate::index::db;
 const SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RatingSnapshot {
-    pending: Arc<Mutex<Option<PendingSnapshot>>>,
+    inner: Arc<SnapshotInner>,
+}
+
+#[derive(Default)]
+struct SnapshotInner {
+    pending: Mutex<Option<PendingSnapshot>>,
+    wake: Condvar,
+    worker_started: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -25,8 +33,8 @@ struct PendingSnapshot {
 
 impl RatingSnapshot {
     pub fn schedule(&self, root: &Path, db_path: &Path) {
-        let generation = {
-            let Ok(mut pending) = self.pending.lock() else {
+        {
+            let Ok(mut pending) = self.inner.pending.lock() else {
                 return;
             };
             let generation = pending
@@ -38,38 +46,58 @@ impl RatingSnapshot {
                 db_path: db_path.to_path_buf(),
                 generation,
             });
-            generation
-        };
+        }
+        self.ensure_worker();
+        self.inner.wake.notify_one();
+    }
 
-        let shared = Arc::clone(&self.pending);
-        std::thread::spawn(move || {
-            std::thread::sleep(SNAPSHOT_DELAY);
-            let task = {
-                let Ok(mut pending) = shared.lock() else {
-                    return;
-                };
-                if pending
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.generation == generation)
-                {
-                    pending.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(task) = task {
-                write_pending(&task);
-            }
-        });
+    fn ensure_worker(&self) {
+        if self.inner.worker_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        let _ = std::thread::Builder::new()
+            .name("pixtrace-rating-snapshot".to_string())
+            .spawn(move || snapshot_worker(inner));
     }
 
     pub fn flush(&self) {
         let task = {
-            let Ok(mut pending) = self.pending.lock() else {
+            let Ok(mut pending) = self.inner.pending.lock() else {
                 return;
             };
             pending.take()
         };
+        if let Some(task) = task {
+            write_pending(&task);
+        }
+    }
+}
+
+fn snapshot_worker(inner: Arc<SnapshotInner>) {
+    loop {
+        let mut guard = match inner.pending.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        while guard.is_none() {
+            guard = match inner.wake.wait(guard) {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+        }
+        loop {
+            let (next, timeout) = match inner.wake.wait_timeout(guard, SNAPSHOT_DELAY) {
+                Ok(value) => value,
+                Err(_) => return,
+            };
+            guard = next;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        let task = guard.take();
+        drop(guard);
         if let Some(task) = task {
             write_pending(&task);
         }

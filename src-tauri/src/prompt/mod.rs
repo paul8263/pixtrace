@@ -329,6 +329,7 @@ fn texts_from_nodes(
     nodes: &Map<String, Value>,
 ) -> Option<String> {
     let mut texts: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for id in order {
         if !allowed.contains(id) {
             continue;
@@ -339,7 +340,7 @@ fn texts_from_nodes(
         for field in TEXT_FIELDS {
             if let Some(value) = inputs.get(*field).and_then(Value::as_str) {
                 let value = value.trim();
-                if !value.is_empty() && !texts.iter().any(|existing| existing == value) {
+                if !value.is_empty() && seen.insert(value.to_string()) {
                     texts.push(value.to_string());
                 }
             }
@@ -354,6 +355,7 @@ fn texts_from_nodes(
 
 fn collect_all_text_nodes(nodes: &Map<String, Value>) -> Option<String> {
     let mut texts: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for node in nodes.values() {
         let Some(inputs) = node_inputs(node) else {
             continue;
@@ -361,7 +363,7 @@ fn collect_all_text_nodes(nodes: &Map<String, Value>) -> Option<String> {
         for field in TEXT_FIELDS {
             if let Some(value) = inputs.get(*field).and_then(Value::as_str) {
                 let value = value.trim();
-                if !value.is_empty() && !texts.iter().any(|existing| existing == value) {
+                if !value.is_empty() && seen.insert(value.to_string()) {
                     texts.push(value.to_string());
                 }
             }
@@ -668,12 +670,13 @@ fn workflow_texts(node: &Value) -> Vec<String> {
 
 fn collect_workflow_texts(nodes: &[&Value]) -> Option<String> {
     let mut texts = Vec::new();
+    let mut seen = HashSet::new();
     for node in nodes {
         if !is_workflow_text_node(node) {
             continue;
         }
         for text in workflow_texts(node) {
-            if !texts.contains(&text) {
+            if seen.insert(text.clone()) {
                 texts.push(text);
             }
         }
@@ -692,6 +695,7 @@ fn workflow_texts_from_order(
     by_id: &HashMap<i64, &Value>,
 ) -> Option<String> {
     let mut texts = Vec::new();
+    let mut seen = HashSet::new();
     for id in order {
         if !allowed.contains(id) || excluded.contains(id) {
             continue;
@@ -703,7 +707,7 @@ fn workflow_texts_from_order(
             continue;
         }
         for text in workflow_texts(node) {
-            if !texts.contains(&text) {
+            if seen.insert(text.clone()) {
                 texts.push(text);
             }
         }

@@ -196,9 +196,13 @@ fn maybe_enforce_limit(root: &Path, limit_bytes: u64) {
         }
         *last = Some(now);
     }
-    if let Err(error) = enforce_limit(root, limit_bytes) {
-        tracing::warn!(%error, "thumbnail cache eviction failed");
-    }
+    // 不在缩略图请求线程里遍历整个缓存目录，避免偶发卡顿。
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        if let Err(error) = enforce_limit(&root, limit_bytes) {
+            tracing::warn!(%error, "thumbnail cache eviction failed");
+        }
+    });
 }
 
 fn touch(path: &Path) {

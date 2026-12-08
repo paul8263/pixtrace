@@ -38,7 +38,6 @@ const contactSheetHint = computed(() => {
 async function refreshAfterBatch() {
   await Promise.all([
     library.refresh(),
-    library.loadFilterOptions(),
     organize.refresh(),
     groups.refresh(),
   ]);

@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { formatCount, formatRating } from "@/utils/statsFormat";
 import type { PromptTermInsight } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
-import { queryTermState } from "@/utils/searchQuery";
+import { queryTermStates } from "@/utils/searchQuery";
 
 defineProps<{
   items: PromptTermInsight[];
@@ -14,6 +15,11 @@ defineProps<{
 }>();
 
 const library = useLibraryStore();
+const queryStates = computed(() => queryTermStates(library.query));
+
+function termState(term: string) {
+  return queryStates.value.get(term.toLowerCase()) ?? null;
+}
 
 const emit = defineEmits<{
   (event: "sort-change", value: "count" | "average" | "bayesian"): void;
@@ -77,8 +83,8 @@ function updateSort(event: Event) {
             :key="item.term"
             class="stats-insight-row"
             :class="{
-              included: queryTermState(library.query, item.term) === 'positive',
-              excluded: queryTermState(library.query, item.term) === 'negative',
+              included: termState(item.term) === 'positive',
+              excluded: termState(item.term) === 'negative',
             }"
             tabindex="0"
             :title="`点击加入搜索，Ctrl+点击排除：${item.term}`"

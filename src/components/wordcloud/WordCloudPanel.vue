@@ -3,7 +3,7 @@ import CloudLayout from "d3-cloud";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { WordFrequency } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
-import { queryTermState } from "@/utils/searchQuery";
+import { queryTermStates } from "@/utils/searchQuery";
 
 interface CloudWord {
   text: string;
@@ -32,6 +32,11 @@ const width = ref(800);
 const height = ref(520);
 
 const topWords = computed(() => props.words.slice(0, 50));
+const queryStates = computed(() => queryTermStates(library.query));
+
+function termState(term: string) {
+  return queryStates.value.get(term.toLowerCase()) ?? null;
+}
 
 const palette = [
   "var(--accent)",
@@ -55,7 +60,7 @@ function hashTerm(term: string): number {
 }
 
 function wordColor(term: string): string {
-  const state = queryTermState(library.query, term);
+  const state = termState(term);
   if (state === "positive") return "var(--accent)";
   if (state === "negative") return "var(--danger)";
   return palette[hashTerm(term) % palette.length];
@@ -242,8 +247,8 @@ onBeforeUnmount(() => {
               :key="word.text"
               class="wordcloud-word"
               :class="{
-                included: queryTermState(library.query, word.text) === 'positive',
-                excluded: queryTermState(library.query, word.text) === 'negative',
+                included: termState(word.text) === 'positive',
+                excluded: termState(word.text) === 'negative',
               }"
               :x="word.x"
               :y="word.y"
@@ -276,8 +281,8 @@ onBeforeUnmount(() => {
             :key="word.term"
             class="wordcloud-top-item"
             :class="{
-              included: queryTermState(library.query, word.term) === 'positive',
-              excluded: queryTermState(library.query, word.term) === 'negative',
+              included: termState(word.term) === 'positive',
+              excluded: termState(word.term) === 'negative',
             }"
             type="button"
             :title="`点击加入搜索，Ctrl+点击排除：${word.term}`"

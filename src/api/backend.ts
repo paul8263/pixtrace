@@ -479,9 +479,6 @@ export const getFilterOptions = () =>
 export const listPromptGroups = (params: GroupParams = {}) =>
   invoke<GroupPage>("list_prompt_groups", { params });
 
-export const getPromptWordFrequencies = (limit = 5000) =>
-  invoke<WordFrequency[]>("get_prompt_word_frequencies", { limit });
-
 export const expandPromptTerms = (terms: string[]) =>
   invoke<string[]>("expand_prompt_terms", { terms });
 

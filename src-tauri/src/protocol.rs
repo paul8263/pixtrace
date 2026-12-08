@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime};
@@ -7,6 +9,33 @@ use crate::commands::AppState;
 use crate::thumbs;
 
 const TEST_PNG: &[u8] = include_bytes!("../assets/protocol-test.png");
+
+static CANONICAL_ROOTS: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+
+pub fn clear_root_cache() {
+    if let Some(cache) = CANONICAL_ROOTS.get() {
+        if let Ok(mut map) = cache.lock() {
+            map.clear();
+        }
+    }
+}
+
+fn canonical_root(root: &Path) -> Option<PathBuf> {
+    let cache = CANONICAL_ROOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(canonical) = map.get(root) {
+            return Some(canonical.clone());
+        }
+    }
+    let canonical = root.canonicalize().ok()?;
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 8 {
+            map.clear();
+        }
+        map.insert(root.to_path_buf(), canonical.clone());
+    }
+    Some(canonical)
+}
 
 pub fn handle<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let path = request.uri().path().trim_start_matches('/');
@@ -61,15 +90,8 @@ fn serve_image<R: Runtime>(app: &AppHandle<R>, id: i64) -> Response<Vec<u8>> {
 
 fn serve_diff<R: Runtime>(app: &AppHandle<R>, key: &str) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
-    let root = {
-        let workspace = match state.workspace.lock() {
-            Ok(workspace) => workspace,
-            Err(_) => return internal_error("workspace lock poisoned"),
-        };
-        let Some(workspace) = workspace.as_ref() else {
-            return not_found("no workspace");
-        };
-        workspace.root.clone()
+    let Some((root, _)) = state.read_paths() else {
+        return not_found("no workspace");
     };
     let path = crate::diff::cache_dir(&root).join(format!("{key}.png"));
     match std::fs::read(&path) {
@@ -85,32 +107,25 @@ fn serve_diff<R: Runtime>(app: &AppHandle<R>, key: &str) -> Response<Vec<u8>> {
 
 fn serve_thumb<R: Runtime>(app: &AppHandle<R>, id: i64, size: u32) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
-    let (root, rel_path, file_size, mtime_ns) = {
-        let workspace = match state.workspace.lock() {
-            Ok(workspace) => workspace,
-            Err(_) => return internal_error("workspace lock poisoned"),
-        };
-        let Some(workspace) = workspace.as_ref() else {
-            return not_found("no workspace");
-        };
-        let row = workspace.db.query_row(
-            "SELECT rel_path, file_size, mtime_ns FROM image
-             WHERE id = ?1 AND deleted_at IS NULL",
-            [id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            },
-        );
-        match row {
-            Ok((rel_path, file_size, mtime_ns)) => {
-                (workspace.root.clone(), rel_path, file_size, mtime_ns)
-            }
-            Err(_) => return not_found("image not found"),
-        }
+    let Some((root, rel_path, file_size, mtime_ns)) = state
+        .with_read(|connection, root| {
+            let row = connection.query_row(
+                "SELECT rel_path, file_size, mtime_ns FROM image
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )?;
+            Ok((root.to_path_buf(), row.0, row.1, row.2))
+        })
+        .ok()
+    else {
+        return not_found("image not found");
     };
 
     let Some(source) = resolve_under_root(&root, &rel_path) else {
@@ -150,21 +165,20 @@ fn serve_thumb<R: Runtime>(app: &AppHandle<R>, id: i64, size: u32) -> Response<V
 
 fn image_location<R: Runtime>(app: &AppHandle<R>, id: i64) -> Option<(PathBuf, String)> {
     let state = app.state::<AppState>();
-    let workspace = state.workspace.lock().ok()?;
-    let workspace = workspace.as_ref()?;
-    let rel_path = workspace
-        .db
-        .query_row(
-            "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
-            [id],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()?;
-    Some((workspace.root.clone(), rel_path))
+    state
+        .with_read(|connection, root| {
+            let rel_path = connection.query_row(
+                "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| row.get::<_, String>(0),
+            )?;
+            Ok((root.to_path_buf(), rel_path))
+        })
+        .ok()
 }
 
 pub fn resolve_under_root(root: &Path, relative: &str) -> Option<PathBuf> {
-    let canonical_root = root.canonicalize().ok()?;
+    let canonical_root = canonical_root(root)?;
     let canonical = canonical_root.join(relative).canonicalize().ok()?;
     canonical.starts_with(&canonical_root).then_some(canonical)
 }
@@ -221,6 +235,10 @@ fn forbidden(message: &str) -> Response<Vec<u8>> {
         message.as_bytes().to_vec(),
         "no-cache",
     )
+}
+
+pub fn server_error() -> Response<Vec<u8>> {
+    internal_error("protocol handler failed")
 }
 
 fn internal_error(message: &str) -> Response<Vec<u8>> {

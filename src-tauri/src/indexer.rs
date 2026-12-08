@@ -173,26 +173,18 @@ fn run_inner(
         return Ok(());
     }
 
+    let workers = parse_workers();
     loop {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let rows = load_pending(&conn, BATCH_SIZE)?;
+        let batch_limit = (BATCH_SIZE as usize * workers).min(1024) as u32;
+        let rows = load_pending(&conn, batch_limit)?;
         if rows.is_empty() {
             break;
         }
 
-        let mut parsed = Vec::with_capacity(rows.len());
-        for row in &rows {
-            if cancel.load(Ordering::SeqCst) {
-                break;
-            }
-            let item = match parse_one(root, row) {
-                Ok(item) => item,
-                Err(error) => error_item(row, error),
-            };
-            parsed.push(item);
-        }
+        let parsed = parse_rows(root, &rows, cancel, workers);
         if parsed.is_empty() {
             break;
         }
@@ -207,7 +199,56 @@ fn run_inner(
         emit_progress(app, progress);
     }
 
+    if !cancel.load(Ordering::SeqCst) {
+        let _ = conn.execute_batch("PRAGMA optimize;");
+        if total >= 1000 {
+            let _ =
+                conn.execute_batch("INSERT INTO image_fts(image_fts) VALUES('optimize'); ANALYZE;");
+        }
+    }
+
     Ok(())
+}
+
+fn parse_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+fn parse_rows(
+    root: &Path,
+    rows: &[PendingRow],
+    cancel: &AtomicBool,
+    workers: usize,
+) -> Vec<writer::ParsedImage> {
+    let parse = |row: &PendingRow| {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(match parse_one(root, row) {
+            Ok(item) => item,
+            Err(error) => error_item(row, error),
+        })
+    };
+    if workers <= 1 || rows.len() < 8 {
+        return rows.iter().filter_map(parse).collect();
+    }
+    let chunk_size = rows.len().div_ceil(workers);
+    let mut parsed = Vec::with_capacity(rows.len());
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = rows
+            .chunks(chunk_size)
+            .map(|chunk| scope.spawn(move || chunk.iter().filter_map(parse).collect::<Vec<_>>()))
+            .collect();
+        for handle in handles {
+            if let Ok(chunk) = handle.join() {
+                parsed.extend(chunk);
+            }
+        }
+    });
+    parsed
 }
 
 fn load_pending(conn: &Connection, limit: u32) -> Result<Vec<PendingRow>> {
@@ -233,17 +274,25 @@ fn load_pending(conn: &Connection, limit: u32) -> Result<Vec<PendingRow>> {
 fn parse_one(root: &Path, row: &PendingRow) -> Result<writer::ParsedImage> {
     let relative = row.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR);
     let path = root.join(relative);
-    let canonical = path
-        .canonicalize()
-        .with_context(|| format!("文件不存在: {}", row.rel_path))?;
-    if !canonical.starts_with(root) {
-        bail!("路径越界: {}", row.rel_path);
-    }
+    // 扫描结果来自工作区内部，只有异常路径才需要 canonicalize。
+    let suspicious = Path::new(&row.rel_path).is_absolute()
+        || row.rel_path.split('/').any(|segment| segment == "..");
+    let path = if suspicious {
+        let canonical = path
+            .canonicalize()
+            .with_context(|| format!("文件不存在: {}", row.rel_path))?;
+        if !canonical.starts_with(root) {
+            bail!("路径越界: {}", row.rel_path);
+        }
+        canonical
+    } else {
+        path
+    };
 
-    let mut meta = metadata::parse(&canonical, &row.format)?;
+    let mut meta = metadata::parse(&path, &row.format)?;
     let mut extracted = prompt::extract(&meta);
     if extracted.positive.is_none() && extracted.negative.is_none() {
-        if let Some(sidecar) = metadata::read_sidecar(&canonical) {
+        if let Some(sidecar) = metadata::read_sidecar(&path) {
             meta.sources.clear();
             meta.prepend_text("sidecar", "parameters", sidecar);
             extracted = prompt::extract(&meta);

@@ -34,6 +34,7 @@ export interface WorkspaceUiState {
 }
 
 const KEY_PREFIX = "pixtrace.workspaceState:";
+const stateCache = new Map<string, WorkspaceUiState>();
 
 function key(root: string): string {
   return `${KEY_PREFIX}${root}`;
@@ -43,11 +44,17 @@ export function loadWorkspaceState(
   root: string | null | undefined,
 ): WorkspaceUiState {
   if (!root) return {};
+  const storageKey = key(root);
+  const cached = stateCache.get(storageKey);
+  if (cached) return cached;
   try {
-    const parsed = JSON.parse(localStorage.getItem(key(root)) ?? "{}");
-    return parsed && typeof parsed === "object"
-      ? (parsed as WorkspaceUiState)
-      : {};
+    const parsed = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
+    const state =
+      parsed && typeof parsed === "object"
+        ? (parsed as WorkspaceUiState)
+        : {};
+    stateCache.set(storageKey, state);
+    return state;
   } catch {
     return {};
   }
@@ -58,9 +65,12 @@ export function saveWorkspaceState(
   patch: Partial<WorkspaceUiState>,
 ) {
   if (!root) return;
+  const storageKey = key(root);
+  const current = stateCache.get(storageKey) ?? loadWorkspaceState(root);
+  const next = { ...current, ...patch };
+  stateCache.set(storageKey, next);
   try {
-    const current = loadWorkspaceState(root);
-    localStorage.setItem(key(root), JSON.stringify({ ...current, ...patch }));
+    localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     // Per-workspace UI state is optional.
   }

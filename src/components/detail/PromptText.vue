@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import type { PromptToken } from "@/api/backend";
 import {
-  queryTermState,
+  queryTermStates,
   type SearchChipState,
 } from "@/utils/searchQuery";
 
@@ -41,14 +41,9 @@ const segments = computed<Segment[]>(() => {
   return result;
 });
 
-const termStates = computed(() => {
-  const states = new Map<string, SearchChipState>();
-  for (const token of props.tokens) {
-    const state = queryTermState(props.query, token.term);
-    if (state) states.set(token.term, state);
-  }
-  return states;
-});
+const termStates = computed<Map<string, SearchChipState>>(() =>
+  queryTermStates(props.query),
+);
 
 function pick(event: MouseEvent, token: PromptToken) {
   const selection = window.getSelection();

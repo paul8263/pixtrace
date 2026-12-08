@@ -94,6 +94,8 @@ pub struct PromptTermAnalysisResult {
 #[derive(Default)]
 pub struct StatsService {
     cached_analysis: Mutex<HashMap<String, PromptTermAnalysisResult>>,
+    cached_overview: Mutex<Option<(String, StatsOverview)>>,
+    cached_filter_options: Mutex<Option<(String, crate::index::query::FilterOptions)>>,
 }
 
 impl StatsService {
@@ -110,20 +112,61 @@ impl StatsService {
             cache.insert(key, result);
         }
     }
+
+    fn get_overview(&self, key: &str) -> Option<StatsOverview> {
+        let cache = self.cached_overview.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|(cached_key, _)| cached_key == key)
+            .map(|(_, overview)| overview.clone())
+    }
+
+    fn set_overview(&self, key: String, overview: StatsOverview) {
+        if let Ok(mut cache) = self.cached_overview.lock() {
+            *cache = Some((key, overview));
+        }
+    }
+
+    pub(crate) fn get_filter_options(
+        &self,
+        key: &str,
+    ) -> Option<crate::index::query::FilterOptions> {
+        let cache = self.cached_filter_options.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|(cached_key, _)| cached_key == key)
+            .map(|(_, options)| options.clone())
+    }
+
+    pub(crate) fn set_filter_options(
+        &self,
+        key: String,
+        options: crate::index::query::FilterOptions,
+    ) {
+        if let Ok(mut cache) = self.cached_filter_options.lock() {
+            *cache = Some((key, options));
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn get_stats_overview(app: AppHandle) -> Result<StatsOverview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| "工作区状态锁已损坏".to_string())?;
-        let Some(workspace) = workspace.as_ref() else {
-            return Ok(StatsOverview::default());
-        };
-        overview(&workspace.db).map_err(|error| error.to_string())
+        let result = state.with_read_opt(|conn, root| {
+            let key = revision_key(conn, root)?;
+            if let Some(cached) = state.stats.get_overview(&key) {
+                return Ok(cached);
+            }
+            let overview = overview(conn)?;
+            state.stats.set_overview(key, overview.clone());
+            Ok(overview)
+        });
+        match result {
+            Ok(Some(overview)) => Ok(overview),
+            Ok(None) => Ok(StatsOverview::default()),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -147,40 +190,40 @@ pub async fn get_prompt_term_analysis(
         let stop_words = stop_words.unwrap_or_default();
         let include_ratings = include_ratings.unwrap_or(false);
         let state = app.state::<AppState>();
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| "工作区状态锁已损坏".to_string())?;
-        let Some(workspace) = workspace.as_ref() else {
-            return Ok(PromptTermAnalysisResult {
+        let result = state.with_read_opt(|conn, root| {
+            let revision = revision_key(conn, root)?;
+            let key = cache_key(
+                &revision,
+                limit,
+                min_count,
+                &stop_words,
+                include_ratings,
+                prior_weight,
+            );
+            if let Some(cached) = state.stats.get(&key) {
+                return Ok(cached);
+            }
+            let vocab = state.wordcloud.vocabulary(conn, &revision)?;
+            let result = prompt_term_analysis_with_vocab(
+                conn,
+                &vocab,
+                limit.min(500) as usize,
+                min_count,
+                &stop_words,
+                include_ratings,
+                prior_weight,
+            )?;
+            state.stats.set(key, result.clone());
+            Ok(result)
+        });
+        match result {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => Ok(PromptTermAnalysisResult {
                 items: Vec::new(),
                 hidden_count: 0,
-            });
-        };
-        let key = cache_key(
-            &workspace.db,
-            &workspace.root,
-            limit,
-            min_count,
-            &stop_words,
-            include_ratings,
-            prior_weight,
-        )
-        .map_err(|error| error.to_string())?;
-        if let Some(cached) = state.stats.get(&key) {
-            return Ok(cached);
+            }),
+            Err(error) => Err(error.to_string()),
         }
-        let result = prompt_term_analysis(
-            &workspace.db,
-            limit.min(500) as usize,
-            min_count,
-            &stop_words,
-            include_ratings,
-            prior_weight,
-        )
-        .map_err(|error| error.to_string())?;
-        state.stats.set(key, result.clone());
-        Ok(result)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -435,8 +478,30 @@ fn query_seeds(conn: &Connection) -> Result<Vec<StatsBucket>> {
     Ok(buckets)
 }
 
+#[cfg(test)]
 fn prompt_term_analysis(
     conn: &Connection,
+    limit: usize,
+    min_count: u32,
+    stop_words: &[String],
+    include_ratings: bool,
+    prior_weight: f64,
+) -> Result<PromptTermAnalysisResult> {
+    let vocab = crate::wordcloud::build_vocabulary(conn)?;
+    prompt_term_analysis_with_vocab(
+        conn,
+        &vocab,
+        limit,
+        min_count,
+        stop_words,
+        include_ratings,
+        prior_weight,
+    )
+}
+
+fn prompt_term_analysis_with_vocab(
+    conn: &Connection,
+    vocab: &crate::wordcloud::Vocabulary,
     limit: usize,
     min_count: u32,
     stop_words: &[String],
@@ -447,94 +512,59 @@ fn prompt_term_analysis(
         .iter()
         .flat_map(|term| crate::prompt::search_tokens(term))
         .collect();
-    let words = crate::wordcloud::vocabulary_frequencies(conn, 5000)?;
-    let qualified: Vec<_> = words
-        .into_iter()
-        .filter(|word| word.count >= u64::from(min_count))
+    let min_count = u64::from(min_count);
+    let qualified: Vec<&crate::wordcloud::WordFrequency> = vocab
+        .positive
+        .iter()
+        .take(5000)
+        .filter(|word| word.count >= min_count)
         .collect();
     let hidden_count = qualified
         .iter()
         .filter(|word| stop_terms.contains(&word.term))
         .count() as u64;
-    let candidates = qualified
+    let candidates: Vec<&crate::wordcloud::WordFrequency> = qualified
         .into_iter()
-        .filter(|word| !stop_terms.contains(&word.term));
-
-    let (global_average, mut statement) = if include_ratings {
-        let (global_rated, global_sum): (i64, i64) = conn
-            .query_row(
-                "SELECT COUNT(r.stars), COALESCE(SUM(r.stars), 0)
-                 FROM image i
-                 JOIN image_rating r ON r.rel_path = i.rel_path
-                 WHERE i.deleted_at IS NULL",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .context("统计全局平均分失败")?;
-        let average = if global_rated > 0 {
-            Some(global_sum as f64 / global_rated as f64)
-        } else {
-            None
-        };
-        let statement = conn
-            .prepare(
-                "SELECT COUNT(*), COUNT(r.stars), COALESCE(SUM(r.stars), 0)
-                 FROM image_fts
-                 JOIN image i ON i.id = image_fts.rowid
-                 LEFT JOIN image_rating r ON r.rel_path = i.rel_path
-                 WHERE image_fts MATCH ?1 AND i.deleted_at IS NULL",
-            )
-            .context("准备提示词评分查询失败")?;
-        (average, Some(statement))
-    } else {
-        (None, None)
-    };
+        .filter(|word| !stop_terms.contains(&word.term))
+        .collect();
 
     let mut items = Vec::new();
-    for word in candidates {
-        if items.len() >= limit {
-            break;
-        }
-        if include_ratings {
-            let Some(statement) = statement.as_mut() else {
+    if include_ratings {
+        let (global_average, stats) = term_rating_stats(conn, min_count)?;
+        for word in candidates {
+            if items.len() >= limit {
+                break;
+            }
+            let Some((active_count, rated_count, rating_sum)) = stats.get(&word.term) else {
                 continue;
             };
-            let match_query = format!("positive:\"{}\"", word.term.replace('"', "\"\""));
-            let (active_count, rated_count, rating_sum): (i64, i64, i64) = match statement
-                .query_row([match_query], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                }) {
-                Ok(values) => values,
-                Err(error) => {
-                    tracing::debug!(%error, term = %word.term, "prompt term rating query failed");
-                    continue;
-                }
-            };
-            if active_count < i64::from(min_count) {
+            if *active_count < min_count {
                 continue;
             }
-            let average_rating = if rated_count > 0 {
-                Some(rating_sum as f64 / rated_count as f64)
+            let average_rating = if *rated_count > 0 {
+                Some(*rating_sum as f64 / *rated_count as f64)
             } else {
                 None
             };
             let bayesian_rating = match (global_average, average_rating) {
                 (Some(global), Some(_)) => Some(
-                    (prior_weight * global + rating_sum as f64)
-                        / (prior_weight + rated_count as f64),
+                    (prior_weight * global + *rating_sum as f64)
+                        / (prior_weight + *rated_count as f64),
                 ),
                 _ => None,
             };
             items.push(PromptTermInsight {
-                term: word.term,
-                count: count_u64(active_count),
-                rated_count: count_u64(rated_count),
+                term: word.term.clone(),
+                count: *active_count,
+                rated_count: *rated_count,
                 average_rating,
                 bayesian_rating,
             });
-        } else {
+        }
+    } else {
+        for word in candidates.into_iter().take(limit) {
             items.push(PromptTermInsight {
-                term: word.term,
+                term: word.term.clone(),
                 count: word.count,
                 rated_count: 0,
                 average_rating: None,
@@ -555,15 +585,64 @@ fn prompt_term_analysis(
     })
 }
 
-fn cache_key(
-    conn: &Connection,
-    root: &Path,
-    limit: u32,
-    min_count: u32,
-    stop_words: &[String],
-    include_ratings: bool,
-    prior_weight: f64,
-) -> Result<String> {
+type TermRatingStats = HashMap<String, (u64, u64, i64)>;
+
+/// 一次 fts5vocab('instance') + 评级表的聚合查询，替代“每个词一次 MATCH”的 N+1。
+fn term_rating_stats(conn: &Connection, min_count: u64) -> Result<(Option<f64>, TermRatingStats)> {
+    let (global_rated, global_sum): (i64, i64) = conn.query_row(
+        "SELECT COUNT(r.stars), COALESCE(SUM(r.stars), 0)
+         FROM image i
+         JOIN image_rating r ON r.rel_path = i.rel_path
+         WHERE i.deleted_at IS NULL",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let global_average = if global_rated > 0 {
+        Some(global_sum as f64 / global_rated as f64)
+    } else {
+        None
+    };
+
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS temp.image_fts_terms;
+         CREATE VIRTUAL TABLE temp.image_fts_terms
+         USING fts5vocab(main, image_fts, 'instance');",
+    )?;
+    let mut stats = HashMap::new();
+    {
+        let mut statement = conn.prepare(
+            "SELECT t.term, COUNT(*) AS active,
+                    COUNT(r.stars) AS rated, COALESCE(SUM(r.stars), 0) AS rating_sum
+             FROM (
+               SELECT DISTINCT v.term, v.doc
+               FROM temp.image_fts_terms v
+               WHERE v.col = 'positive'
+             ) t
+             JOIN image i ON i.id = t.doc AND i.deleted_at IS NULL
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+             GROUP BY t.term
+             HAVING COUNT(*) >= ?1",
+        )?;
+        let rows = statement.query_map([min_count as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    row.get::<_, i64>(1)?.max(0) as u64,
+                    row.get::<_, i64>(2)?.max(0) as u64,
+                    row.get::<_, i64>(3)?,
+                ),
+            ))
+        })?;
+        for row in rows {
+            let (term, values) = row?;
+            stats.insert(term, values);
+        }
+    }
+    let _ = conn.execute_batch("DROP TABLE IF EXISTS temp.image_fts_terms;");
+    Ok((global_average, stats))
+}
+
+pub(crate) fn revision_key(conn: &Connection, root: &Path) -> Result<String> {
     let (total, max_indexed): (i64, i64) = conn.query_row(
         "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
          FROM image WHERE deleted_at IS NULL",
@@ -576,6 +655,20 @@ fn cache_key(
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
+    Ok(format!(
+        "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}",
+        root.to_string_lossy()
+    ))
+}
+
+fn cache_key(
+    revision: &str,
+    limit: u32,
+    min_count: u32,
+    stop_words: &[String],
+    include_ratings: bool,
+    prior_weight: f64,
+) -> String {
     let mut stops: Vec<String> = stop_words
         .iter()
         .map(|word| word.trim().to_lowercase())
@@ -583,11 +676,10 @@ fn cache_key(
         .collect();
     stops.sort();
     stops.dedup();
-    Ok(format!(
-        "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}|{limit}|{min_count}|{include_ratings}|{prior_weight}|{}",
-        root.to_string_lossy(),
+    format!(
+        "{revision}|{limit}|{min_count}|{include_ratings}|{prior_weight}|{}",
         stops.join("\u{1f}")
-    ))
+    )
 }
 
 fn count_u64(value: i64) -> u64 {
@@ -713,6 +805,25 @@ mod tests {
         assert_eq!(red.count, 1);
         assert_eq!(red.rated_count, 0);
         assert_eq!(red.average_rating, None);
+    }
+
+    #[test]
+    fn prompt_analysis_counts_repeated_terms_once_per_image() {
+        let conn = setup_db();
+        conn.execute(
+            "UPDATE image_fts SET positive = 'masterpiece red red dress' WHERE rowid = 1",
+            [],
+        )
+        .unwrap();
+        let analysis = prompt_term_analysis(&conn, 20, 1, &[], true, 10.0).unwrap();
+        let red = analysis
+            .items
+            .iter()
+            .find(|item| item.term == "red")
+            .unwrap();
+        assert_eq!(red.count, 1);
+        assert_eq!(red.rated_count, 1);
+        assert_eq!(red.average_rating, Some(4.0));
     }
 
     #[test]

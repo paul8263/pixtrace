@@ -32,7 +32,6 @@ async function move() {
     batch.closeMove();
     await Promise.all([
       library.refresh(),
-      library.loadFilterOptions(),
       organize.refresh(),
       groups.refresh(),
     ]);

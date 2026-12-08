@@ -104,11 +104,13 @@ pub fn scan(root: &Path, conn: &mut Connection) -> Result<ScanSummary> {
             let unchanged = existing.get(&rel_path).is_some_and(|row| {
                 !row.deleted && row.file_size == file_size && row.mtime_ns == mtime_ns
             });
-            if !unchanged {
-                changed += 1;
+            if unchanged {
+                seen.insert(rel_path);
+                continue;
             }
-            seen.insert(rel_path.clone());
-            statement.execute(params![rel_path, file_size, mtime_ns, extension])?;
+            changed += 1;
+            statement.execute(params![rel_path.clone(), file_size, mtime_ns, extension])?;
+            seen.insert(rel_path);
         }
     }
 

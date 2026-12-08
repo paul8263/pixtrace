@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use chrono::{Local, NaiveDate, TimeZone};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
@@ -158,7 +159,7 @@ pub struct SearchResult {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilterOptions {
     pub models: Vec<String>,
@@ -180,19 +181,28 @@ struct QueryTerm {
 
 struct QueryParts {
     has_fts: bool,
+    need_rating: bool,
     from: String,
     where_sql: String,
     values: Vec<Value>,
 }
 
-fn build_query_parts(params: &SearchParams) -> (QueryParts, Vec<String>) {
+fn build_query_parts(params: &SearchParams, include_stars: bool) -> (QueryParts, Vec<String>) {
     let parsed = fields::parse_query(&params.query);
     let mut filters = parsed.filters;
     merge_params(&mut filters, params);
 
-    let (match_expr, exclude_expr) = build_fts_query(&parsed.fts, &filters.loras);
+    let (positive_expr, negative_expr) = build_fts_query(&parsed.fts, &filters.loras);
+    let (match_expr, exclude_expr) = match (positive_expr, negative_expr) {
+        // FTS5 原生支持 NOT，合并后避免一次额外的 NOT IN 子查询。
+        (Some(positive), Some(negative)) => (Some(format!("({positive}) NOT ({negative})")), None),
+        (positive, negative) => (positive, negative),
+    };
     let has_fts = match_expr.is_some();
-    let need_rating = !filters.ratings.is_empty() || filters.unrated || params.sort == Sort::Rating;
+    let need_rating = include_stars
+        || !filters.ratings.is_empty()
+        || filters.unrated
+        || params.sort == Sort::Rating;
     let need_asset = !filters.has_workflow.is_empty();
 
     let mut from = String::from("FROM image i");
@@ -319,6 +329,7 @@ fn build_query_parts(params: &SearchParams) -> (QueryParts, Vec<String>) {
     (
         QueryParts {
             has_fts,
+            need_rating,
             from,
             where_sql: clauses.join(" AND "),
             values,
@@ -530,22 +541,61 @@ fn wrap_exclude(column: &str, exclude: &bool, conditions: &[String]) -> String {
     }
 }
 
+fn local_day_start_ns(day: &str) -> Option<i64> {
+    let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    let naive = date.and_hms_opt(0, 0, 0)?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()?
+        .timestamp_nanos_opt()
+}
+
+fn local_next_day_start_ns(day: &str) -> Option<i64> {
+    let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    let next = date.succ_opt()?;
+    let naive = next.and_hms_opt(0, 0, 0)?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()?
+        .timestamp_nanos_opt()
+}
+
 fn date_clause(column: &str, filter: &DateFilter, values: &mut Vec<Value>) -> String {
-    let expression = format!("date({column} / 1000000000, 'unixepoch', 'localtime')");
+    let legacy_expression = format!("date({column} / 1000000000, 'unixepoch', 'localtime')");
     let mut conditions = Vec::new();
     if let Some(from) = &filter.from {
-        conditions.push(format!(
-            "{expression} {} {}",
-            if filter.from_inclusive { ">=" } else { ">" },
-            bind(values, Value::Text(from.clone()))
-        ));
+        if filter.from_inclusive {
+            if let Some(start) = local_day_start_ns(from) {
+                let bound = bind(values, Value::Integer(start));
+                conditions.push(format!("{column} >= {bound}"));
+            } else {
+                let bound = bind(values, Value::Text(from.clone()));
+                conditions.push(format!("{legacy_expression} >= {bound}"));
+            }
+        } else if let Some(next) = local_next_day_start_ns(from) {
+            let bound = bind(values, Value::Integer(next));
+            conditions.push(format!("{column} >= {bound}"));
+        } else {
+            let bound = bind(values, Value::Text(from.clone()));
+            conditions.push(format!("{legacy_expression} > {bound}"));
+        }
     }
     if let Some(to) = &filter.to {
-        conditions.push(format!(
-            "{expression} {} {}",
-            if filter.to_inclusive { "<=" } else { "<" },
-            bind(values, Value::Text(to.clone()))
-        ));
+        if filter.to_inclusive {
+            if let Some(next) = local_next_day_start_ns(to) {
+                let bound = bind(values, Value::Integer(next));
+                conditions.push(format!("{column} < {bound}"));
+            } else {
+                let bound = bind(values, Value::Text(to.clone()));
+                conditions.push(format!("{legacy_expression} <= {bound}"));
+            }
+        } else if let Some(start) = local_day_start_ns(to) {
+            let bound = bind(values, Value::Integer(start));
+            conditions.push(format!("{column} < {bound}"));
+        } else {
+            let bound = bind(values, Value::Text(to.clone()));
+            conditions.push(format!("{legacy_expression} < {bound}"));
+        }
     }
     let condition = conditions.join(" AND ");
     if filter.exclude {
@@ -626,9 +676,9 @@ pub fn list_ids(conn: &Connection, params: &SearchParams) -> Result<Vec<i64>> {
             ..
         },
         _,
-    ) = build_query_parts(params);
+    ) = build_query_parts(params, false);
     let sql = format!("SELECT i.id {from} WHERE {where_sql} ORDER BY i.id");
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(values.iter()), |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -637,18 +687,18 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
     let (
         QueryParts {
             has_fts,
+            need_rating,
             from,
             where_sql,
             mut values,
         },
         warnings,
-    ) = build_query_parts(params);
+    ) = build_query_parts(params, true);
 
     let total: i64 = if params.count_total {
         let count_sql = format!("SELECT COUNT(*) {from} WHERE {where_sql}");
-        conn.query_row(&count_sql, params_from_iter(values.iter()), |row| {
-            row.get(0)
-        })?
+        let mut statement = conn.prepare_cached(&count_sql)?;
+        statement.query_row(params_from_iter(values.iter()), |row| row.get(0))?
     } else {
         0
     };
@@ -661,6 +711,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
         Sort::Relevance => "i.rel_path ASC",
     };
 
+    let stars_expr = if need_rating { "r.stars" } else { "NULL" };
     let limit_placeholder = bind(
         &mut values,
         Value::Integer(i64::from(params.limit.clamp(1, 500))),
@@ -669,13 +720,13 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
     let page_sql = format!(
         "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
                 i.parse_status, i.model_name,
-                (SELECT stars FROM image_rating WHERE rel_path = i.rel_path) AS stars,
+                {stars_expr} AS stars,
                 i.seed
          {from} WHERE {where_sql}
          ORDER BY {order_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}"
     );
 
-    let mut statement = conn.prepare(&page_sql)?;
+    let mut statement = conn.prepare_cached(&page_sql)?;
     let rows = statement.query_map(params_from_iter(values.iter()), |row| {
         Ok(ImageRow {
             id: row.get(0)?,
@@ -700,7 +751,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
 }
 
 pub fn filter_options(conn: &Connection) -> Result<FilterOptions> {
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT
            COUNT(CASE WHEN r.stars IS NULL THEN 1 END),
            COUNT(CASE WHEN r.stars = 1 THEN 1 END),
@@ -750,7 +801,7 @@ pub fn filter_options(conn: &Connection) -> Result<FilterOptions> {
 
 fn collect_loras(conn: &Connection) -> Result<Vec<String>> {
     let mut counts: HashMap<String, u64> = HashMap::new();
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT loras FROM image
          WHERE deleted_at IS NULL AND loras IS NOT NULL AND loras <> ''",
     )?;
@@ -780,7 +831,7 @@ fn collect_column(conn: &Connection, column: &str) -> Result<Vec<String>> {
          GROUP BY {column}
          ORDER BY n DESC, {column} ASC"
     );
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }

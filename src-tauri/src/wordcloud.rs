@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -14,17 +15,39 @@ pub struct WordFrequency {
     pub count: u64,
 }
 
-#[tauri::command]
-pub async fn get_prompt_word_frequencies(
-    app: AppHandle,
-    limit: Option<u32>,
-) -> Result<Vec<WordFrequency>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        get_prompt_word_frequencies_impl(state, limit.unwrap_or(5000))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+#[derive(Debug, Clone, Default)]
+pub struct Vocabulary {
+    /// 正面提示词中的词频，按出现次数降序、词条升序。
+    pub positive: Vec<WordFrequency>,
+    /// 正面 + 负面合并后的最大词频，用于输入补全。
+    pub max: Vec<WordFrequency>,
+}
+
+#[derive(Default)]
+pub struct WordCloudService {
+    cache: Mutex<Option<(String, Arc<Vocabulary>)>>,
+}
+
+impl WordCloudService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 词表只在索引/图片集合变化时重建；输入补全和词云共用同一份。
+    pub fn vocabulary(&self, conn: &Connection, revision: &str) -> anyhow::Result<Arc<Vocabulary>> {
+        if let Ok(cache) = self.cache.lock() {
+            if let Some((cached_revision, vocab)) = cache.as_ref() {
+                if cached_revision == revision {
+                    return Ok(vocab.clone());
+                }
+            }
+        }
+        let vocab = Arc::new(build_vocabulary(conn)?);
+        if let Ok(mut cache) = self.cache.lock() {
+            *cache = Some((revision.to_string(), vocab.clone()));
+        }
+        Ok(vocab)
+    }
 }
 
 #[tauri::command]
@@ -48,27 +71,6 @@ pub async fn suggest_prompt_terms(
     .map_err(|error| error.to_string())?
 }
 
-fn get_prompt_word_frequencies_impl(
-    state: State<'_, AppState>,
-    limit: u32,
-) -> Result<Vec<WordFrequency>, String> {
-    let limit = limit.clamp(50, 20_000) as usize;
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(Vec::new());
-    };
-    match vocabulary_frequencies(&workspace.db, limit) {
-        Ok(words) => Ok(words),
-        Err(error) => {
-            tracing::debug!(%error, "fts5vocab unavailable, falling back");
-            fallback_frequencies(&workspace.db, limit).map_err(|error| error.to_string())
-        }
-    }
-}
-
 fn suggest_prompt_terms_impl(
     state: State<'_, AppState>,
     raw_prefix: &str,
@@ -82,93 +84,116 @@ fn suggest_prompt_terms_impl(
     if !meaningful(prefix) {
         return Ok(Vec::new());
     }
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(Vec::new());
-    };
-    match vocabulary_suggestions(&workspace.db, prefix, limit) {
-        Ok(words) => Ok(words),
-        Err(error) => {
-            tracing::debug!(%error, "fts5vocab unavailable for suggestions, falling back");
-            fallback_suggestions(&workspace.db, prefix, limit).map_err(|error| error.to_string())
-        }
+    let result = state.with_read_opt(|conn, root| {
+        let revision = crate::stats::revision_key(conn, root)?;
+        let vocab = state.wordcloud.vocabulary(conn, &revision)?;
+        Ok(vocabulary_suggestions_from(&vocab, prefix, limit))
+    });
+    match result {
+        Ok(Some(words)) => Ok(words),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
+/// 从 FTS 词表一次性构建正/负向词频，供词云、补全和提示词洞察共享。
+pub fn build_vocabulary(conn: &Connection) -> anyhow::Result<Vocabulary> {
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS temp.image_fts_vocab_all;
+         CREATE VIRTUAL TABLE temp.image_fts_vocab_all
+         USING fts5vocab(main, image_fts, 'col');",
+    )?;
+    let mut positive: HashMap<String, u64> = HashMap::new();
+    let mut max: HashMap<String, u64> = HashMap::new();
+    {
+        let mut statement = conn.prepare("SELECT term, col, doc FROM temp.image_fts_vocab_all")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (term, col, doc) = row?;
+            let doc = doc.max(0) as u64;
+            if col == "positive" {
+                positive.insert(term.clone(), doc);
+            }
+            if col == "positive" || col == "negative" {
+                max.entry(term)
+                    .and_modify(|value| *value = (*value).max(doc))
+                    .or_insert(doc);
+            }
+        }
+    }
+    let _ = conn.execute_batch("DROP TABLE IF EXISTS temp.image_fts_vocab_all;");
+    Ok(Vocabulary {
+        positive: sorted_frequencies(positive),
+        max: sorted_frequencies(max),
+    })
+}
+
+fn sorted_frequencies(counts: HashMap<String, u64>) -> Vec<WordFrequency> {
+    let mut words: Vec<WordFrequency> = counts
+        .into_iter()
+        .map(|(term, count)| WordFrequency { term, count })
+        .collect();
+    words.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then(left.term.cmp(&right.term))
+    });
+    words
+}
+
+#[cfg(test)]
+fn vocabulary_frequencies_from(vocab: &Vocabulary, limit: usize) -> Vec<WordFrequency> {
+    vocab
+        .positive
+        .iter()
+        .take(limit)
+        .filter(|word| meaningful(&word.term))
+        .cloned()
+        .collect()
+}
+
+fn vocabulary_suggestions_from(
+    vocab: &Vocabulary,
+    prefix: &str,
+    limit: usize,
+) -> Vec<WordFrequency> {
+    vocab
+        .max
+        .iter()
+        .filter(|word| word.term.starts_with(prefix))
+        .take(limit)
+        .filter(|word| meaningful(&word.term))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
 pub(crate) fn vocabulary_frequencies(
     conn: &Connection,
     limit: usize,
 ) -> anyhow::Result<Vec<WordFrequency>> {
-    conn.execute_batch(
-        "DROP TABLE IF EXISTS temp.image_fts_vocab;
-         CREATE VIRTUAL TABLE temp.image_fts_vocab
-         USING fts5vocab(main, image_fts, 'col');",
-    )?;
-    let mut statement = conn.prepare(
-        "SELECT term, doc FROM temp.image_fts_vocab
-         WHERE col = 'positive'
-         ORDER BY doc DESC, term ASC
-         LIMIT ?1",
-    )?;
-    let rows = statement.query_map([limit as i64], |row| {
-        Ok(WordFrequency {
-            term: row.get(0)?,
-            count: row.get::<_, i64>(1)?.max(0) as u64,
-        })
-    })?;
-    let mut words = Vec::new();
-    for row in rows {
-        let word = row?;
-        if meaningful(&word.term) {
-            words.push(word);
-        }
-    }
-    drop(statement);
-    let _ = conn.execute_batch("DROP TABLE IF EXISTS temp.image_fts_vocab;");
-    Ok(words)
+    let vocab = build_vocabulary(conn)?;
+    Ok(vocabulary_frequencies_from(&vocab, limit))
 }
 
+#[cfg(test)]
 fn vocabulary_suggestions(
     conn: &Connection,
     prefix: &str,
     limit: usize,
 ) -> anyhow::Result<Vec<WordFrequency>> {
-    conn.execute_batch(
-        "DROP TABLE IF EXISTS temp.image_fts_vocab;
-         CREATE VIRTUAL TABLE temp.image_fts_vocab
-         USING fts5vocab(main, image_fts, 'col');",
-    )?;
-    let pattern = format!("{}%", escape_like(prefix));
-    let mut statement = conn.prepare(
-        "SELECT term, MAX(doc) AS frequency
-         FROM temp.image_fts_vocab
-         WHERE col IN ('positive', 'negative')
-           AND term LIKE ?1 ESCAPE '\\'
-         GROUP BY term
-         ORDER BY frequency DESC, term ASC
-         LIMIT ?2",
-    )?;
-    let rows = statement.query_map(rusqlite::params![pattern, limit as i64], |row| {
-        Ok(WordFrequency {
-            term: row.get(0)?,
-            count: row.get::<_, i64>(1)?.max(0) as u64,
-        })
-    })?;
-    let mut words = Vec::new();
-    for row in rows {
-        let word = row?;
-        if meaningful(&word.term) {
-            words.push(word);
-        }
-    }
-    drop(statement);
-    let _ = conn.execute_batch("DROP TABLE IF EXISTS temp.image_fts_vocab;");
-    Ok(words)
+    let vocab = build_vocabulary(conn)?;
+    Ok(vocabulary_suggestions_from(&vocab, prefix, limit))
 }
 
+#[cfg(test)]
 fn fallback_frequencies(conn: &Connection, limit: usize) -> anyhow::Result<Vec<WordFrequency>> {
     let mut statement = conn.prepare(
         "SELECT search_positive FROM image
@@ -199,6 +224,7 @@ fn fallback_frequencies(conn: &Connection, limit: usize) -> anyhow::Result<Vec<W
     Ok(words)
 }
 
+#[cfg(test)]
 fn fallback_suggestions(
     conn: &Connection,
     prefix: &str,
@@ -241,17 +267,6 @@ fn fallback_suggestions(
     });
     words.truncate(limit);
     Ok(words)
-}
-
-fn escape_like(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            output.push('\\');
-        }
-        output.push(ch);
-    }
-    output
 }
 
 fn expand_prompt_terms_impl(terms: &[String]) -> Vec<String> {

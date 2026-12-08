@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 pub const SCHEMA_VERSION: i64 = 6;
 
@@ -173,6 +173,18 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// 打开一个只用于读取的连接。WAL 模式下读写连接可以并发，
+/// 这样统计、搜索、缩略图查询等读操作不必持有工作区写锁。
+pub fn open_read(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("打开只读数据库连接失败: {}", path.display()))?;
+    configure_read(&conn)?;
+    Ok(conn)
+}
+
 fn configure(conn: &Connection) -> Result<()> {
     if conn
         .query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
@@ -184,7 +196,23 @@ fn configure(conn: &Connection) -> Result<()> {
     }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    apply_common_pragmas(conn, 64_000)?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(())
+}
+
+fn configure_read(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    apply_common_pragmas(conn, 16_000)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(())
+}
+
+fn apply_common_pragmas(conn: &Connection, cache_kb: i64) -> Result<()> {
+    conn.pragma_update(None, "cache_size", -cache_kb)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    // 256 MiB mmap，让反复扫描/排序少走 syscall；不支持时 SQLite 会忽略。
+    let _ = conn.pragma_update(None, "mmap_size", 268_435_456i64);
     Ok(())
 }
 

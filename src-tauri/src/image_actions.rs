@@ -53,22 +53,16 @@ pub async fn export_contact_sheet(
 
 fn image_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
     let state = app.state::<AppState>();
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-    let rel_path: String = workspace
-        .db
-        .query_row(
-            "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
-            [id],
-            |row| row.get(0),
-        )
-        .map_err(|_| "图片不存在或已删除".to_string())?;
-    resolve_under_root(&workspace.root, &rel_path).ok_or_else(|| "图片路径无效".to_string())
+    state
+        .with_read(|connection, root| {
+            let rel_path: String = connection.query_row(
+                "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| row.get(0),
+            )?;
+            resolve_under_root(root, &rel_path).ok_or_else(|| anyhow::anyhow!("图片路径无效"))
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn copy_image_impl(app: &AppHandle, id: i64) -> Result<(), String> {

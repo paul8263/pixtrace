@@ -4,6 +4,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use image::codecs::jpeg::JpegEncoder;
@@ -130,6 +131,7 @@ struct ExportManifestEntry {
 pub struct Exporter {
     progress: Arc<Mutex<ExportProgress>>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
+    last_emit: Mutex<Option<(Instant, String)>>,
 }
 
 impl Default for Exporter {
@@ -143,6 +145,7 @@ impl Exporter {
         Self {
             progress: Arc::new(Mutex::new(ExportProgress::default())),
             cancel: Mutex::new(None),
+            last_emit: Mutex::new(None),
         }
     }
 
@@ -666,58 +669,49 @@ fn load_rows(
     state: &State<'_, AppState>,
     ids: &[i64],
 ) -> Result<(PathBuf, HashMap<i64, ExportRow>), String> {
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-
-    let mut rows = HashMap::new();
-    for chunk in ids.chunks(QUERY_CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "SELECT id, rel_path, format, positive_prompt, negative_prompt,
-                    model_name, loras, sampler, steps, cfg, seed, width, height,
-                    parse_status, metadata_source
-             FROM image
-             WHERE id IN ({placeholders}) AND deleted_at IS NULL"
-        );
-        let mut statement = workspace
-            .db
-            .prepare(&sql)
-            .map_err(|error| error.to_string())?;
-        let mapped = statement
-            .query_map(params_from_iter(chunk.iter()), |row| {
-                Ok(ExportRow {
-                    id: row.get(0)?,
-                    rel_path: row.get(1)?,
-                    format: row.get(2)?,
-                    positive_prompt: row.get(3)?,
-                    negative_prompt: row.get(4)?,
-                    model_name: row.get(5)?,
-                    loras: row.get(6)?,
-                    sampler: row.get(7)?,
-                    steps: row.get(8)?,
-                    cfg: row.get(9)?,
-                    seed: row.get(10)?,
-                    width: row.get(11)?,
-                    height: row.get(12)?,
-                    parse_status: row.get(13)?,
-                    metadata_source: row.get(14)?,
-                })
-            })
-            .map_err(|error| error.to_string())?;
-        for row in mapped {
-            let row = row.map_err(|error| error.to_string())?;
-            rows.insert(row.id, row);
-        }
-    }
-    Ok((workspace.root.clone(), rows))
+    state
+        .with_read(|connection, root| {
+            let mut rows = HashMap::new();
+            for chunk in ids.chunks(QUERY_CHUNK) {
+                let placeholders = std::iter::repeat("?")
+                    .take(chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT id, rel_path, format, positive_prompt, negative_prompt,
+                            model_name, loras, sampler, steps, cfg, seed, width, height,
+                            parse_status, metadata_source
+                     FROM image
+                     WHERE id IN ({placeholders}) AND deleted_at IS NULL"
+                );
+                let mut statement = connection.prepare_cached(&sql)?;
+                let mapped = statement.query_map(params_from_iter(chunk.iter()), |row| {
+                    Ok(ExportRow {
+                        id: row.get(0)?,
+                        rel_path: row.get(1)?,
+                        format: row.get(2)?,
+                        positive_prompt: row.get(3)?,
+                        negative_prompt: row.get(4)?,
+                        model_name: row.get(5)?,
+                        loras: row.get(6)?,
+                        sampler: row.get(7)?,
+                        steps: row.get(8)?,
+                        cfg: row.get(9)?,
+                        seed: row.get(10)?,
+                        width: row.get(11)?,
+                        height: row.get(12)?,
+                        parse_status: row.get(13)?,
+                        metadata_source: row.get(14)?,
+                    })
+                })?;
+                for row in mapped {
+                    let row = row?;
+                    rows.insert(row.id, row);
+                }
+            }
+            Ok((root.to_path_buf(), rows))
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn export_row(
@@ -871,7 +865,24 @@ fn set_progress(app: &AppHandle, exporter: &Exporter, update: impl FnOnce(&mut E
     update(&mut progress);
     let snapshot = progress.clone();
     drop(progress);
-    let _ = app.emit("export:progress", snapshot);
+
+    let should_emit = {
+        let Ok(mut last) = exporter.last_emit.lock() else {
+            return;
+        };
+        let due = last.as_ref().map_or(true, |(at, phase)| {
+            phase != &snapshot.phase || at.elapsed() >= Duration::from_millis(100)
+        });
+        if !snapshot.running || due {
+            *last = Some((Instant::now(), snapshot.phase.clone()));
+            true
+        } else {
+            false
+        }
+    };
+    if should_emit {
+        let _ = app.emit("export:progress", snapshot);
+    }
 }
 
 #[cfg(test)]

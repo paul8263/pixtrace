@@ -27,6 +27,7 @@ const scrollLeft = ref(0);
 const viewportWidth = ref(0);
 const ready = ref(false);
 let resizeObserver: ResizeObserver | null = null;
+let scrollFrame = 0;
 
 const base = computed(() => workspace.appInfo?.protocolBase ?? "");
 const thumbSize = computed(() => Math.max(40, Math.round(props.height - 20)));
@@ -94,9 +95,11 @@ function measure() {
 }
 
 function onScroll() {
-  const el = strip.value;
-  if (!el) return;
-  scrollLeft.value = el.scrollLeft;
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    scrollLeft.value = strip.value?.scrollLeft ?? 0;
+  });
 }
 
 function onWheel(event: WheelEvent) {
@@ -163,6 +166,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   resizeObserver = null;
+  if (scrollFrame) cancelAnimationFrame(scrollFrame);
 });
 </script>
 

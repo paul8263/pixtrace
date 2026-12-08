@@ -37,7 +37,6 @@ async function rename() {
     batch.closeRename();
     await Promise.all([
       library.refresh(),
-      library.loadFilterOptions(),
       organize.refresh(),
       groups.refresh(),
     ]);

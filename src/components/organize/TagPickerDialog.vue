@@ -79,7 +79,6 @@ async function apply() {
     await Promise.all([
       organize.refresh(),
       library.refresh(),
-      library.loadFilterOptions(),
       groups.refresh(),
     ]);
   } else {

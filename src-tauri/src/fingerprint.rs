@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -78,13 +78,48 @@ pub struct DuplicatePage {
     pub total: u64,
 }
 
+type SimilarGroupCache = Arc<Mutex<HashMap<u32, (u64, Arc<Vec<DuplicateGroup>>)>>>;
+
 #[derive(Debug, Default)]
 pub struct FingerprintService {
     progress: Arc<Mutex<FingerprintProgress>>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
+    revision: Arc<AtomicU64>,
+    similar_cache: SimilarGroupCache,
 }
 
 impl FingerprintService {
+    pub fn bump_revision(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    fn similar_groups_cached(
+        &self,
+        conn: &Connection,
+        threshold: u32,
+    ) -> Result<Arc<Vec<DuplicateGroup>>> {
+        let revision = self.revision();
+        if let Ok(cache) = self.similar_cache.lock() {
+            if let Some((cached_revision, groups)) = cache.get(&threshold) {
+                if *cached_revision == revision {
+                    return Ok(groups.clone());
+                }
+            }
+        }
+        let groups = Arc::new(compute_similar_groups(conn, threshold)?);
+        if let Ok(mut cache) = self.similar_cache.lock() {
+            if cache.len() >= 4 {
+                cache.clear();
+            }
+            cache.insert(threshold, (revision, groups.clone()));
+        }
+        Ok(groups)
+    }
+
     pub fn begin(&self) -> Option<Arc<AtomicBool>> {
         let mut slot = self.cancel.lock().ok()?;
         if slot.is_some() {
@@ -148,21 +183,15 @@ pub fn get_fingerprint_progress(state: State<'_, AppState>) -> FingerprintProgre
 pub async fn get_fingerprint_summary(app: AppHandle) -> Result<FingerprintSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| "工作区状态锁已损坏".to_string())?;
-        let Some(workspace) = workspace.as_ref() else {
-            return Ok(FingerprintSummary {
-                running: state.fingerprint.progress().running,
+        let running = state.fingerprint.progress().running;
+        match state.with_read_opt(|conn, _| summary(conn)) {
+            Ok(Some(summary)) => Ok(FingerprintSummary { running, ..summary }),
+            Ok(None) => Ok(FingerprintSummary {
+                running,
                 ..FingerprintSummary::default()
-            });
-        };
-        let summary = summary(&workspace.db).map_err(|error| error.to_string())?;
-        Ok(FingerprintSummary {
-            running: state.fingerprint.progress().running,
-            ..summary
-        })
+            }),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -175,13 +204,21 @@ pub async fn list_exact_duplicate_groups(
     limit: Option<u32>,
 ) -> Result<DuplicatePage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        with_workspace(&app, |conn| {
+        let state = app.state::<AppState>();
+        match state.with_read_opt(|conn, _| {
             exact_groups(
                 conn,
                 offset.unwrap_or(0) as usize,
                 limit.unwrap_or(20) as usize,
             )
-        })
+        }) {
+            Ok(Some(page)) => Ok(page),
+            Ok(None) => Ok(DuplicatePage {
+                items: Vec::new(),
+                total: 0,
+            }),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -195,14 +232,26 @@ pub async fn list_similar_duplicate_groups(
     limit: Option<u32>,
 ) -> Result<DuplicatePage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        with_workspace(&app, |conn| {
-            similar_groups(
-                conn,
-                threshold.unwrap_or(6).min(64),
-                offset.unwrap_or(0) as usize,
-                limit.unwrap_or(20) as usize,
-            )
-        })
+        let state = app.state::<AppState>();
+        let threshold = threshold.unwrap_or(6).min(64);
+        match state.with_read_opt(|conn, _| {
+            let groups = state.fingerprint.similar_groups_cached(conn, threshold)?;
+            let total = groups.len() as u64;
+            let items = groups
+                .iter()
+                .skip(offset.unwrap_or(0) as usize)
+                .take(limit.unwrap_or(20) as usize)
+                .cloned()
+                .collect();
+            Ok(DuplicatePage { items, total })
+        }) {
+            Ok(Some(page)) => Ok(page),
+            Ok(None) => Ok(DuplicatePage {
+                items: Vec::new(),
+                total: 0,
+            }),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -215,13 +264,21 @@ pub async fn list_prompt_variant_groups(
     limit: Option<u32>,
 ) -> Result<DuplicatePage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        with_workspace(&app, |conn| {
+        let state = app.state::<AppState>();
+        match state.with_read_opt(|conn, _| {
             variant_groups(
                 conn,
                 offset.unwrap_or(0) as usize,
                 limit.unwrap_or(20) as usize,
             )
-        })
+        }) {
+            Ok(Some(page)) => Ok(page),
+            Ok(None) => Ok(DuplicatePage {
+                items: Vec::new(),
+                total: 0,
+            }),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -235,70 +292,36 @@ pub async fn find_similar_images(
     limit: Option<u32>,
 ) -> Result<Vec<DuplicateItem>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        with_workspace(&app, |conn| {
+        let state = app.state::<AppState>();
+        match state.with_read_opt(|conn, _| {
             find_similar(
                 conn,
                 image_id,
                 threshold.unwrap_or(6).min(64),
                 limit.unwrap_or(100) as usize,
             )
-        })
+        }) {
+            Ok(Some(items)) => Ok(items),
+            Ok(None) => Ok(Vec::new()),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-fn with_workspace<T>(
-    app: &AppHandle,
-    task: impl FnOnce(&Connection) -> Result<T>,
-) -> Result<T, String> {
-    let state = app.state::<AppState>();
-    let workspace = state
-        .workspace
-        .lock()
-        .map_err(|_| "工作区状态锁已损坏".to_string())?;
-    let Some(workspace) = workspace.as_ref() else {
-        return Err("尚未打开工作目录".to_string());
-    };
-    task(&workspace.db).map_err(|error| error.to_string())
-}
-
 fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
     let state = app.state::<AppState>();
-    let (root, candidates) = {
-        let workspace = match state.workspace.lock() {
-            Ok(workspace) => workspace,
-            Err(_) => {
-                finish_scan(&app, &state, "工作区状态锁已损坏", 0, 0, false);
-                return;
-            }
-        };
-        let Some(workspace) = workspace.as_ref() else {
-            finish_scan(&app, &state, "尚未打开工作目录", 0, 0, false);
-            return;
-        };
-        let mut statement = match workspace.db.prepare(
+    let (root, candidates) = match state.with_read(|connection, root| {
+        let mut statement = connection.prepare(
             "SELECT i.rel_path, i.mtime_ns, i.file_size,
                     f.content_hash, f.hash_version, f.hashed_mtime_ns, f.hashed_size
              FROM image i
              LEFT JOIN image_fingerprint f ON f.rel_path = i.rel_path
              WHERE i.deleted_at IS NULL
              ORDER BY i.rel_path",
-        ) {
-            Ok(statement) => statement,
-            Err(error) => {
-                finish_scan(
-                    &app,
-                    &state,
-                    &format!("准备指纹扫描失败: {error}"),
-                    0,
-                    0,
-                    false,
-                );
-                return;
-            }
-        };
-        let rows = match statement.query_map([], |row| {
+        )?;
+        let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
@@ -308,23 +331,10 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
                 row.get::<_, Option<i64>>(5)?,
                 row.get::<_, Option<i64>>(6)?,
             ))
-        }) {
-            Ok(rows) => rows,
-            Err(error) => {
-                finish_scan(
-                    &app,
-                    &state,
-                    &format!("准备指纹扫描失败: {error}"),
-                    0,
-                    0,
-                    false,
-                );
-                return;
-            }
-        };
+        })?;
         let mut candidates = Vec::new();
         for row in rows {
-            let Ok((
+            let (
                 rel_path,
                 mtime_ns,
                 file_size,
@@ -332,10 +342,7 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
                 hash_version,
                 hashed_mtime,
                 hashed_size,
-            )) = row
-            else {
-                continue;
-            };
+            ) = row?;
             if force
                 || content_hash.is_none()
                 || hash_version != Some(HASH_VERSION)
@@ -345,7 +352,20 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
                 candidates.push((rel_path, mtime_ns, file_size));
             }
         }
-        (workspace.root.clone(), candidates)
+        Ok((root.to_path_buf(), candidates))
+    }) {
+        Ok(value) => value,
+        Err(error) => {
+            finish_scan(
+                &app,
+                &state,
+                &format!("准备指纹扫描失败: {error}"),
+                0,
+                0,
+                false,
+            );
+            return;
+        }
     };
 
     let total = candidates.len() as u64;
@@ -368,6 +388,7 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
     );
 
     let mut batch = Vec::with_capacity(SCAN_BATCH);
+    let mut hash_buffer = vec![0u8; HASH_CHUNK];
     let mut done = 0u64;
     let mut failed = 0u64;
     let mut canceled = false;
@@ -377,7 +398,7 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
             break;
         }
         let path = root.join(&rel_path);
-        match hash_file(&path, &cancel) {
+        match hash_file(&path, &cancel, &mut hash_buffer) {
             Ok(Some(content_hash)) => {
                 let dhash = match compute_dhash(&path) {
                     Ok(hash) => Some(hash as i64),
@@ -470,6 +491,7 @@ fn flush_fingerprints(
         )?;
     }
     tx.commit()?;
+    state.fingerprint.bump_revision();
     Ok(())
 }
 
@@ -503,15 +525,14 @@ fn set_progress(app: &AppHandle, state: &AppState, progress: FingerprintProgress
     }
 }
 
-fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<Option<String>> {
+fn hash_file(path: &Path, cancel: &AtomicBool, buffer: &mut [u8]) -> Result<Option<String>> {
     let mut file = File::open(path).with_context(|| format!("打开文件失败: {}", path.display()))?;
     let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0u8; HASH_CHUNK];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let read = file.read(&mut buffer)?;
+        let read = file.read(buffer)?;
         if read == 0 {
             break;
         }
@@ -641,13 +662,24 @@ fn exact_groups(conn: &Connection, offset: usize, limit: usize) -> Result<Duplic
     })
 }
 
+#[cfg(test)]
 fn similar_groups(
     conn: &Connection,
     threshold: u32,
     offset: usize,
     limit: usize,
 ) -> Result<DuplicatePage> {
-    let limit = limit.clamp(1, 100);
+    let groups = compute_similar_groups(conn, threshold)?;
+    let total = groups.len() as u64;
+    let items = groups
+        .into_iter()
+        .skip(offset)
+        .take(limit.clamp(1, 100))
+        .collect();
+    Ok(DuplicatePage { items, total })
+}
+
+fn compute_similar_groups(conn: &Connection, threshold: u32) -> Result<Vec<DuplicateGroup>> {
     let candidates = load_similar_candidates(conn)?;
     let mut union = UnionFind::new(candidates.len());
     let mut nodes = Vec::with_capacity(candidates.len());
@@ -674,6 +706,11 @@ fn similar_groups(
     for index in 0..candidates.len() {
         grouped.entry(union.find(index)).or_default().push(index);
     }
+    let candidate_by_id: HashMap<i64, usize> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| (candidate.item.id, index))
+        .collect();
     let mut groups: Vec<DuplicateGroup> = grouped
         .into_values()
         .filter(|indices| indices.len() > 1)
@@ -690,17 +727,13 @@ fn similar_groups(
                 .min()
                 .map(|id| format!("similar-{id}"))
                 .unwrap_or_default();
-            if let Some(keep_hash) = candidates
-                .iter()
-                .find(|candidate| candidate.item.id == group.keep_id)
-                .map(|candidate| candidate.hash)
+            if let Some(keep_hash) = candidate_by_id
+                .get(&group.keep_id)
+                .map(|index| candidates[*index].hash)
             {
                 for item in &mut group.items {
-                    if let Some(candidate) = candidates
-                        .iter()
-                        .find(|candidate| candidate.item.id == item.id)
-                    {
-                        item.distance = Some(hamming(keep_hash, candidate.hash));
+                    if let Some(index) = candidate_by_id.get(&item.id) {
+                        item.distance = Some(hamming(keep_hash, candidates[*index].hash));
                     }
                 }
             }
@@ -713,9 +746,7 @@ fn similar_groups(
             .cmp(&left.reclaimable_bytes)
             .then(right.count.cmp(&left.count))
     });
-    let total = groups.len() as u64;
-    let items = groups.into_iter().skip(offset).take(limit).collect();
-    Ok(DuplicatePage { items, total })
+    Ok(groups)
 }
 
 fn variant_groups(conn: &Connection, offset: usize, limit: usize) -> Result<DuplicatePage> {

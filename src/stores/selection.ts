@@ -1,18 +1,18 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 
 export const MAX_COMPARE = 4;
 
 export const useSelectionStore = defineStore("selection", () => {
   const total = ref(0);
   const selectAllActive = ref(false);
-  const selected = ref<Set<number>>(new Set());
-  const excluded = ref<Set<number>>(new Set());
+  const selected = reactive(new Set<number>());
+  const excluded = reactive(new Set<number>());
 
   const count = computed(() =>
     selectAllActive.value
-      ? Math.max(0, total.value - excluded.value.size)
-      : selected.value.size,
+      ? Math.max(0, total.value - excluded.size)
+      : selected.size,
   );
   const canCompare = computed(
     () => count.value >= 2 && count.value <= MAX_COMPARE,
@@ -25,83 +25,74 @@ export const useSelectionStore = defineStore("selection", () => {
     total.value = Math.max(0, Math.floor(value));
     if (total.value === 0) {
       selectAllActive.value = false;
-      selected.value = new Set();
-      excluded.value = new Set();
+      selected.clear();
+      excluded.clear();
     }
   }
 
   function isSelected(id: number): boolean {
-    return selectAllActive.value
-      ? !excluded.value.has(id)
-      : selected.value.has(id);
+    return selectAllActive.value ? !excluded.has(id) : selected.has(id);
   }
 
   function toggle(id: number) {
     if (selectAllActive.value) {
-      const next = new Set(excluded.value);
-      if (next.has(id)) {
-        next.delete(id);
+      if (excluded.has(id)) {
+        excluded.delete(id);
       } else {
-        next.add(id);
+        excluded.add(id);
       }
-      excluded.value = next;
       return;
     }
-    const next = new Set(selected.value);
-    if (next.has(id)) {
-      next.delete(id);
+    if (selected.has(id)) {
+      selected.delete(id);
     } else {
-      next.add(id);
+      selected.add(id);
     }
-    selected.value = next;
   }
 
   function remove(id: number) {
     if (selectAllActive.value) {
-      if (excluded.value.has(id)) {
-        const next = new Set(excluded.value);
-        next.delete(id);
-        excluded.value = next;
-      }
+      excluded.delete(id);
       return;
     }
-    const next = new Set(selected.value);
-    next.delete(id);
-    selected.value = next;
+    selected.delete(id);
   }
 
   function selectAll() {
     if (total.value === 0) return;
     selectAllActive.value = true;
-    selected.value = new Set();
-    excluded.value = new Set();
+    selected.clear();
+    excluded.clear();
   }
 
   function selectNone() {
     selectAllActive.value = false;
-    selected.value = new Set();
-    excluded.value = new Set();
+    selected.clear();
+    excluded.clear();
   }
 
   function invert() {
     if (total.value === 0) return;
     if (selectAllActive.value) {
-      const next = new Set(excluded.value);
+      const next = new Set(excluded);
       selectAllActive.value = false;
-      selected.value = next;
-      excluded.value = new Set();
+      selected.clear();
+      for (const id of next) selected.add(id);
+      excluded.clear();
       return;
     }
-    const next = new Set(selected.value);
+    const next = new Set(selected);
     selectAllActive.value = true;
-    selected.value = new Set();
-    excluded.value = next;
+    selected.clear();
+    excluded.clear();
+    for (const id of next) excluded.add(id);
   }
 
   function set(ids: number[]) {
     selectAllActive.value = false;
-    selected.value = new Set(ids);
-    excluded.value = new Set();
+    selected.clear();
+    for (const id of ids) selected.add(id);
+    excluded.clear();
   }
 
   function clear() {

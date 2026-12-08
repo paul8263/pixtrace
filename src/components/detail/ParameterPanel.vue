@@ -4,7 +4,7 @@ import type { ImageDetail } from "@/api/backend";
 import { copyText } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import { formatA1111 } from "@/utils/a1111";
-import { queryTermState } from "@/utils/searchQuery";
+import { queryTermStates } from "@/utils/searchQuery";
 
 const props = defineProps<{
   detail: ImageDetail;
@@ -22,6 +22,7 @@ interface ParameterRow {
 }
 
 const library = useLibraryStore();
+const queryStates = computed(() => queryTermStates(library.query));
 const notice = ref<string | null>(null);
 let noticeTimer: number | undefined;
 
@@ -144,7 +145,7 @@ function addTerm(term: string, exclude: boolean) {
 }
 
 function state(term: string) {
-  return queryTermState(library.query, term);
+  return queryStates.value.get(term.toLowerCase()) ?? null;
 }
 
 async function copyParameters() {

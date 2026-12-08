@@ -55,7 +55,6 @@ pub fn run() {
             commands::set_cache_limit,
             commands::set_watch_enabled,
             commands::delete_images,
-            commands::list_images,
             commands::search_images,
             commands::list_image_ids,
             commands::get_filter_options,
@@ -95,7 +94,6 @@ pub fn run() {
             fingerprint::list_similar_duplicate_groups,
             fingerprint::list_prompt_variant_groups,
             fingerprint::find_similar_images,
-            wordcloud::get_prompt_word_frequencies,
             wordcloud::expand_prompt_terms,
             wordcloud::suggest_prompt_terms,
             organize::get_organize_overview,
@@ -118,15 +116,27 @@ pub fn run() {
         ])
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();
-            std::thread::spawn(move || {
-                responder.respond(protocol::handle(&app, &request));
+            tauri::async_runtime::spawn(async move {
+                let limiter = app.state::<AppState>().protocol_limiter.clone();
+                let _permit = limiter.acquire_owned().await.ok();
+                let handle = app.clone();
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    protocol::handle(&handle, &request)
+                })
+                .await;
+                responder.respond(match result {
+                    Ok(response) => response,
+                    Err(_) => protocol::server_error(),
+                });
             });
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                app_handle.state::<AppState>().rating_snapshot.flush();
+                let state = app_handle.state::<AppState>();
+                state.rating_snapshot.flush();
+                state.organize_snapshots.flush();
             }
         });
 }

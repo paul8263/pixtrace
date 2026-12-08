@@ -1,20 +1,29 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, defineAsyncComponent, ref } from "vue";
 import { exportMetadata, pickSaveFile } from "@/api/backend";
 import CompareOverlay from "@/components/compare/CompareOverlay.vue";
 import DetailOverlay from "@/components/detail/DetailOverlay.vue";
-import PromptGroupView from "@/components/groups/PromptGroupView.vue";
 import PromptGroupContext from "@/components/groups/PromptGroupContext.vue";
 import DeleteImageDialog from "@/components/library/DeleteImageDialog.vue";
 import ExportDialog from "@/components/library/ExportDialog.vue";
 import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
 import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
-import PromptAnalysisView from "@/components/wordcloud/PromptAnalysisView.vue";
-import DuplicateView from "@/components/duplicates/DuplicateView.vue";
-import StatsView from "@/components/stats/StatsView.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import ModalTransition from "@/components/common/ModalTransition.vue";
+
+const PromptGroupView = defineAsyncComponent(
+  () => import("@/components/groups/PromptGroupView.vue"),
+);
+const PromptAnalysisView = defineAsyncComponent(
+  () => import("@/components/wordcloud/PromptAnalysisView.vue"),
+);
+const DuplicateView = defineAsyncComponent(
+  () => import("@/components/duplicates/DuplicateView.vue"),
+);
+const StatsView = defineAsyncComponent(
+  () => import("@/components/stats/StatsView.vue"),
+);
 import { useBatchStore } from "@/stores/batch";
 import { useCompareStore } from "@/stores/compare";
 import { useDuplicatesStore } from "@/stores/duplicates";
@@ -103,7 +112,6 @@ async function favoriteFromMenu() {
     organize.markChanged();
     await Promise.all([
       library.refresh(),
-      library.loadFilterOptions(),
       organize.refresh(),
     ]);
   }

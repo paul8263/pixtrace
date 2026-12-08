@@ -86,18 +86,13 @@ export function parseSingleTerm(input: string): SearchChip | null {
   return { text, phrase, exclude };
 }
 
-export function queryTermState(
-  query: string,
-  text: string,
-): SearchChipState | null {
-  const needle = text.trim().toLowerCase();
-  if (!needle) return null;
+export function queryTermStates(query: string): Map<string, SearchChipState> {
+  const states = new Map<string, SearchChipState>();
   for (const token of parseTerms(query)) {
-    if (token.text.toLowerCase() === needle) {
-      return token.exclude ? "negative" : "positive";
-    }
+    const key = token.text.trim().toLowerCase();
+    if (key) states.set(key, token.exclude ? "negative" : "positive");
   }
-  return null;
+  return states;
 }
 
 export function addQueryTerm(

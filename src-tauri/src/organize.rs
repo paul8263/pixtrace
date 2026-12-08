@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
@@ -9,6 +10,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
+use crate::index::db;
 
 const SNAPSHOT_VERSION: u32 = 1;
 const MAX_TAG_NAME: usize = 40;
@@ -80,11 +82,139 @@ pub struct ImageOrganize {
     pub album_ids: Vec<i64>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum SnapshotKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotKind {
     Tags,
     Collections,
     Searches,
+}
+
+#[derive(Debug)]
+struct SnapshotTask {
+    root: PathBuf,
+    db_path: PathBuf,
+    kinds: Vec<SnapshotKind>,
+}
+
+enum SnapshotMessage {
+    Schedule {
+        root: PathBuf,
+        db_path: PathBuf,
+        kind: SnapshotKind,
+    },
+    Flush(mpsc::Sender<()>),
+}
+
+/// 组织数据（标签/收藏/相册/保存搜索）的落盘是幂等的全量快照，
+/// 连续操作时合并成一次写入，避免每次点标签都重写整个 JSON。
+pub struct OrganizeSnapshotService {
+    sender: Option<mpsc::Sender<SnapshotMessage>>,
+}
+
+impl Default for OrganizeSnapshotService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OrganizeSnapshotService {
+    pub fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("pixtrace-organize-snapshot".to_string())
+            .spawn(move || snapshot_worker(receiver));
+        Self {
+            sender: Some(sender),
+        }
+    }
+
+    pub(crate) fn schedule(&self, root: &Path, db_path: &Path, kind: SnapshotKind) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(SnapshotMessage::Schedule {
+                root: root.to_path_buf(),
+                db_path: db_path.to_path_buf(),
+                kind,
+            });
+        }
+    }
+
+    pub(crate) fn flush(&self) {
+        let Some(sender) = &self.sender else {
+            return;
+        };
+        let (ack, wait) = mpsc::channel();
+        if sender.send(SnapshotMessage::Flush(ack)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
+fn snapshot_worker(receiver: mpsc::Receiver<SnapshotMessage>) {
+    let mut pending: Option<SnapshotTask> = None;
+    loop {
+        let message = if pending.is_some() {
+            match receiver.recv_timeout(Duration::from_millis(300)) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match receiver.recv() {
+                Ok(message) => Some(message),
+                Err(_) => break,
+            }
+        };
+        match message {
+            Some(SnapshotMessage::Schedule {
+                root,
+                db_path,
+                kind,
+            }) => {
+                let task = pending.get_or_insert_with(|| SnapshotTask {
+                    root: root.clone(),
+                    db_path: db_path.clone(),
+                    kinds: Vec::new(),
+                });
+                if task.root != root || task.db_path != db_path {
+                    *task = SnapshotTask {
+                        root,
+                        db_path,
+                        kinds: vec![kind],
+                    };
+                } else if !task.kinds.contains(&kind) {
+                    task.kinds.push(kind);
+                }
+            }
+            Some(SnapshotMessage::Flush(ack)) => {
+                write_pending_snapshot(&mut pending);
+                let _ = ack.send(());
+            }
+            None => write_pending_snapshot(&mut pending),
+        }
+    }
+    write_pending_snapshot(&mut pending);
+}
+
+fn write_pending_snapshot(pending: &mut Option<SnapshotTask>) {
+    let Some(task) = pending.take() else {
+        return;
+    };
+    let Ok(conn) = db::open(&task.db_path) else {
+        tracing::warn!("组织快照数据库打开失败");
+        return;
+    };
+    for kind in task.kinds {
+        if let Err(error) = write_snapshot_kind(&conn, &task.root, kind) {
+            tracing::warn!(%error, "组织快照写入失败");
+        }
+    }
+}
+
+fn write_snapshot_kind(conn: &Connection, root: &Path, kind: SnapshotKind) -> Result<()> {
+    for (path, bytes) in snapshot_payloads(conn, root, kind)? {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -228,7 +358,17 @@ pub fn image_organize_by_rel_path(conn: &Connection, rel_path: &str) -> Result<I
 #[tauri::command]
 pub async fn get_organize_overview(app: AppHandle) -> Result<OrganizeOverview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        with_workspace(&app, |conn, _| overview(conn)).map_err(|error| error.to_string())
+        let state = app.state::<AppState>();
+        match state.with_read_opt(|conn, _| overview(conn)) {
+            Ok(Some(overview)) => Ok(overview),
+            Ok(None) => Ok(OrganizeOverview {
+                tags: Vec::new(),
+                albums: Vec::new(),
+                saved_queries: Vec::new(),
+                favorite_count: 0,
+            }),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -237,7 +377,8 @@ pub async fn get_organize_overview(app: AppHandle) -> Result<OrganizeOverview, S
 #[tauri::command]
 pub async fn get_image_organize(app: AppHandle, id: i64) -> Result<ImageOrganize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        with_workspace(&app, |conn, _| {
+        let state = app.state::<AppState>();
+        match state.with_read_opt(|conn, _| {
             let rel_path: String = conn
                 .query_row(
                     "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
@@ -246,8 +387,11 @@ pub async fn get_image_organize(app: AppHandle, id: i64) -> Result<ImageOrganize
                 )
                 .context("图像不存在或已删除")?;
             image_organize_by_rel_path(conn, &rel_path)
-        })
-        .map_err(|error| error.to_string())
+        }) {
+            Ok(Some(organize)) => Ok(organize),
+            Ok(None) => Err("尚未打开工作目录".to_string()),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -463,24 +607,23 @@ fn mutate_overview(
     kind: SnapshotKind,
     f: impl FnOnce(&Connection) -> Result<()>,
 ) -> Result<OrganizeOverview, String> {
-    with_workspace(app, |conn, root| {
+    let state = app.state::<AppState>();
+    let result = with_workspace(app, |conn, _root| {
         let tx = conn.unchecked_transaction()?;
         f(&tx)?;
-        let payloads = snapshot_payloads(&tx, root, kind)?;
-        let mut pending = Vec::with_capacity(payloads.len());
-        for (path, bytes) in payloads {
-            let temp = path.with_extension("json.tmp");
-            std::fs::write(&temp, &bytes)
-                .with_context(|| format!("写入组织快照失败: {}", temp.display()))?;
-            pending.push((temp, path));
-        }
         tx.commit()?;
-        for (temp, path) in pending {
-            replace_file(&temp, &path)?;
-        }
         overview(conn)
-    })
-    .map_err(|error| error.to_string())
+    });
+    if result.is_ok() {
+        if let Ok(workspace) = state.workspace.lock() {
+            if let Some(workspace) = workspace.as_ref() {
+                state
+                    .organize_snapshots
+                    .schedule(&workspace.root, &workspace.db_path, kind);
+            }
+        }
+    }
+    result.map_err(|error| error.to_string())
 }
 
 fn overview(conn: &Connection) -> Result<OrganizeOverview> {

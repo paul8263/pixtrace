@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -106,20 +107,15 @@ fn lookup_images(
     b_id: i64,
 ) -> Result<(PathBuf, ImageRef, ImageRef), String> {
     let state = app.state::<AppState>();
-    let (root, a, b) = {
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| "工作区状态锁已损坏".to_string())?;
-        let Some(workspace) = workspace.as_ref() else {
-            return Err("尚未打开工作目录".to_string());
-        };
-        (
-            workspace.root.clone(),
-            query_image(&workspace.db, a_id)?,
-            query_image(&workspace.db, b_id)?,
-        )
-    };
+    let (root, a, b) = state
+        .with_read(|connection, root| {
+            Ok((
+                root.to_path_buf(),
+                query_image(connection, a_id)?,
+                query_image(connection, b_id)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?;
 
     let a_path = resolve_under_root(&root, &a.rel_path)
         .ok_or_else(|| format!("图片路径无效: {}", a.rel_path))?;
@@ -132,7 +128,7 @@ fn lookup_images(
     ))
 }
 
-fn query_image(conn: &rusqlite::Connection, id: i64) -> Result<ImageRef, String> {
+fn query_image(conn: &rusqlite::Connection, id: i64) -> Result<ImageRef> {
     conn.query_row(
         "SELECT rel_path, file_size, mtime_ns FROM image
          WHERE id = ?1 AND deleted_at IS NULL",
@@ -146,7 +142,7 @@ fn query_image(conn: &rusqlite::Connection, id: i64) -> Result<ImageRef, String>
             })
         },
     )
-    .map_err(|_| format!("图片不存在: {id}"))
+    .with_context(|| format!("图片不存在: {id}"))
 }
 
 fn compute_cached(
@@ -273,9 +269,10 @@ fn compute_diff(a: &RgbaImage, b: &RgbaImage, max_dimension: u32) -> Result<Diff
     let mut output = RgbaImage::new(width, height);
     let mut different = 0u64;
 
-    for (x, y, pixel) in output.enumerate_pixels_mut() {
-        let pa = a_resized.get_pixel(x, y);
-        let pb = b_resized.get_pixel(x, y);
+    for (pixel, (pa, pb)) in output
+        .pixels_mut()
+        .zip(a_resized.pixels().zip(b_resized.pixels()))
+    {
         let raw = pa[0]
             .abs_diff(pb[0])
             .max(pa[1].abs_diff(pb[1]))
@@ -306,11 +303,16 @@ fn compute_diff(a: &RgbaImage, b: &RgbaImage, max_dimension: u32) -> Result<Diff
     })
 }
 
-fn resize_to(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+fn resize_to(image: &RgbaImage, width: u32, height: u32) -> Cow<'_, RgbaImage> {
     if image.width() == width && image.height() == height {
-        image.clone()
+        Cow::Borrowed(image)
     } else {
-        image::imageops::resize(image, width, height, FilterType::Triangle)
+        Cow::Owned(image::imageops::resize(
+            image,
+            width,
+            height,
+            FilterType::Triangle,
+        ))
     }
 }
 
