@@ -341,6 +341,55 @@ export interface CompareDiffResult {
   cached: boolean;
 }
 
+export interface StatsRatingBucket {
+  stars: number;
+  count: number;
+}
+
+export interface StatsGroup {
+  name: string;
+  count: number;
+  averageRating: number | null;
+  bytes: number;
+}
+
+export interface StatsDateBucket {
+  date: string;
+  count: number;
+}
+
+export interface StatsBucket {
+  label: string;
+  count: number;
+  averageRating: number | null;
+  filter: string;
+}
+
+export interface StatsOverview {
+  totalImages: number;
+  ratedImages: number;
+  unratedImages: number;
+  averageRating: number | null;
+  totalBytes: number;
+  ratingDistribution: StatsRatingBucket[];
+  parseStatuses: StatsGroup[];
+  models: StatsGroup[];
+  samplers: StatsGroup[];
+  formats: StatsGroup[];
+  dates: StatsDateBucket[];
+  steps: StatsBucket[];
+  cfg: StatsBucket[];
+  seeds: StatsBucket[];
+}
+
+export interface PromptTermInsight {
+  term: string;
+  count: number;
+  ratedCount: number;
+  averageRating: number | null;
+  bayesianRating: number | null;
+}
+
 export interface ImageAsset {
   kind: string;
   text: string | null;
@@ -613,6 +662,20 @@ export const getImageDetail = (id: number) =>
 
 export const getCompareDiff = (aId: number, bId: number) =>
   invoke<CompareDiffResult>("get_compare_diff", { aId, bId });
+
+export const getStatsOverview = () =>
+  invoke<StatsOverview>("get_stats_overview");
+
+export const getPromptTermInsights = (options: {
+  limit?: number;
+  minCount?: number;
+  priorWeight?: number;
+} = {}) =>
+  invoke<PromptTermInsight[]>("get_prompt_term_insights", {
+    limit: options.limit,
+    minCount: options.minCount,
+    priorWeight: options.priorWeight,
+  });
 
 export const getImageAsset = (id: number, kind: AssetKind) =>
   invoke<ImageAsset>("get_image_asset", { id, kind });

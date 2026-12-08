@@ -42,6 +42,7 @@ const allActive = computed(
 const groupsActive = computed(() => library.viewMode === "groups");
 const wordCloudActive = computed(() => library.viewMode === "wordcloud");
 const duplicatesActive = computed(() => library.viewMode === "duplicates");
+const statsActive = computed(() => library.viewMode === "stats");
 const favoriteActive = computed(
   () => library.viewMode === "grid" && library.favoriteOnly,
 );
@@ -89,6 +90,11 @@ function showWordCloud() {
 function showDuplicates() {
   goLibrary();
   library.showDuplicates();
+}
+
+function showStats() {
+  goLibrary();
+  library.showStats();
 }
 
 function showFavorite() {
@@ -275,6 +281,14 @@ function dateValue(event: Event): string | null {
         @click="showDuplicates"
       >
         <span>重复与相似</span>
+      </button>
+      <button
+        class="nav-item"
+        :class="{ active: statsActive }"
+        type="button"
+        @click="showStats"
+      >
+        <span>统计与洞察</span>
       </button>
     </div>
 

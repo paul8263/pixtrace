@@ -1,0 +1,659 @@
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::commands::AppState;
+
+const DEFAULT_TERM_LIMIT: u32 = 100;
+const DEFAULT_MIN_COUNT: u32 = 3;
+const DEFAULT_PRIOR_WEIGHT: f64 = 10.0;
+const SEED_BUCKETS: [(&str, &str); 8] = [
+    ("0–999", "seed:0..999"),
+    ("1,000–9,999", "seed:1000..9999"),
+    ("10,000–99,999", "seed:10000..99999"),
+    ("100,000–999,999", "seed:100000..999999"),
+    ("1,000,000–9,999,999", "seed:1000000..9999999"),
+    ("10,000,000–99,999,999", "seed:10000000..99999999"),
+    ("100,000,000–999,999,999", "seed:100000000..999999999"),
+    ("1,000,000,000+", "seed:1000000000.."),
+];
+
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsOverview {
+    pub total_images: u64,
+    pub rated_images: u64,
+    pub unrated_images: u64,
+    pub average_rating: Option<f64>,
+    pub total_bytes: u64,
+    pub rating_distribution: Vec<RatingBucket>,
+    pub parse_statuses: Vec<StatsGroup>,
+    pub models: Vec<StatsGroup>,
+    pub samplers: Vec<StatsGroup>,
+    pub formats: Vec<StatsGroup>,
+    pub dates: Vec<DateBucket>,
+    pub steps: Vec<StatsBucket>,
+    pub cfg: Vec<StatsBucket>,
+    pub seeds: Vec<StatsBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingBucket {
+    pub stars: u8,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsGroup {
+    pub name: String,
+    pub count: u64,
+    pub average_rating: Option<f64>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DateBucket {
+    pub date: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsBucket {
+    pub label: String,
+    pub count: u64,
+    pub average_rating: Option<f64>,
+    pub filter: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTermInsight {
+    pub term: String,
+    pub count: u64,
+    pub rated_count: u64,
+    pub average_rating: Option<f64>,
+    pub bayesian_rating: Option<f64>,
+}
+
+#[derive(Default)]
+pub struct StatsService {
+    cached_insights: Mutex<Option<CachedInsights>>,
+}
+
+struct CachedInsights {
+    key: String,
+    insights: Vec<PromptTermInsight>,
+}
+
+impl StatsService {
+    fn get(&self, key: &str) -> Option<Vec<PromptTermInsight>> {
+        let cache = self.cached_insights.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|cached| cached.key == key)
+            .map(|cached| cached.insights.clone())
+    }
+
+    fn set(&self, key: String, insights: Vec<PromptTermInsight>) {
+        if let Ok(mut cache) = self.cached_insights.lock() {
+            *cache = Some(CachedInsights { key, insights });
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_stats_overview(app: AppHandle) -> Result<StatsOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let workspace = state
+            .workspace
+            .lock()
+            .map_err(|_| "工作区状态锁已损坏".to_string())?;
+        let Some(workspace) = workspace.as_ref() else {
+            return Ok(StatsOverview::default());
+        };
+        overview(&workspace.db).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_prompt_term_insights(
+    app: AppHandle,
+    limit: Option<u32>,
+    min_count: Option<u32>,
+    prior_weight: Option<f64>,
+) -> Result<Vec<PromptTermInsight>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let limit = limit.unwrap_or(DEFAULT_TERM_LIMIT).clamp(1, 500);
+        let min_count = min_count.unwrap_or(DEFAULT_MIN_COUNT).clamp(1, 10_000);
+        let prior_weight = prior_weight
+            .unwrap_or(DEFAULT_PRIOR_WEIGHT)
+            .clamp(0.0, 1_000.0);
+        let state = app.state::<AppState>();
+        let workspace = state
+            .workspace
+            .lock()
+            .map_err(|_| "工作区状态锁已损坏".to_string())?;
+        let Some(workspace) = workspace.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let key = cache_key(
+            &workspace.db,
+            &workspace.root,
+            limit,
+            min_count,
+            prior_weight,
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(cached) = state.stats.get(&key) {
+            return Ok(cached);
+        }
+        let insights = prompt_term_insights(
+            &workspace.db,
+            limit.min(500) as usize,
+            min_count,
+            prior_weight,
+        )
+        .map_err(|error| error.to_string())?;
+        state.stats.set(key, insights.clone());
+        Ok(insights)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn overview(conn: &Connection) -> Result<StatsOverview> {
+    let (total, total_bytes, rated, average_rating): (i64, i64, i64, Option<f64>) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(i.file_size), 0),
+                    COUNT(r.stars), AVG(r.stars)
+             FROM image i
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+             WHERE i.deleted_at IS NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .context("统计图片总数失败")?;
+
+    let mut rating_counts = [0u64; 5];
+    {
+        let mut statement = conn
+            .prepare(
+                "SELECT r.stars, COUNT(*)
+                 FROM image i
+                 JOIN image_rating r ON r.rel_path = i.rel_path
+                 WHERE i.deleted_at IS NULL AND r.stars BETWEEN 1 AND 5
+                 GROUP BY r.stars",
+            )
+            .context("统计评级分布失败")?;
+        let rows =
+            statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (stars, count) = row?;
+            if (1..=5).contains(&stars) {
+                rating_counts[(stars - 1) as usize] = count_u64(count);
+            }
+        }
+    }
+
+    let rating_distribution = rating_counts
+        .iter()
+        .enumerate()
+        .map(|(index, count)| RatingBucket {
+            stars: (index + 1) as u8,
+            count: *count,
+        })
+        .collect();
+
+    let parse_statuses = query_groups(
+        conn,
+        "SELECT COALESCE(NULLIF(TRIM(i.parse_status), ''), '未知') AS name,
+                COUNT(*), AVG(r.stars), COALESCE(SUM(i.file_size), 0)
+         FROM image i
+         LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+         WHERE i.deleted_at IS NULL
+         GROUP BY name
+         ORDER BY COUNT(*) DESC, name ASC",
+    )?;
+
+    let models = query_groups(
+        conn,
+        "SELECT COALESCE(NULLIF(TRIM(i.model_name), ''), '未知') AS name,
+                COUNT(*), AVG(r.stars), COALESCE(SUM(i.file_size), 0)
+         FROM image i
+         LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+         WHERE i.deleted_at IS NULL
+         GROUP BY name
+         ORDER BY COUNT(*) DESC, name ASC",
+    )?;
+
+    let samplers = query_groups(
+        conn,
+        "SELECT COALESCE(NULLIF(TRIM(i.sampler), ''), '未知') AS name,
+                COUNT(*), AVG(r.stars), COALESCE(SUM(i.file_size), 0)
+         FROM image i
+         LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+         WHERE i.deleted_at IS NULL
+         GROUP BY name
+         ORDER BY COUNT(*) DESC, name ASC",
+    )?;
+
+    let formats = query_groups(
+        conn,
+        "SELECT COALESCE(NULLIF(TRIM(i.format), ''), '未知') AS name,
+                COUNT(*), AVG(r.stars), COALESCE(SUM(i.file_size), 0)
+         FROM image i
+         LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+         WHERE i.deleted_at IS NULL
+         GROUP BY name
+         ORDER BY COUNT(*) DESC, name ASC",
+    )?;
+
+    let dates = query_dates(conn)?;
+    let steps = query_steps(conn)?;
+    let cfg = query_cfg(conn)?;
+    let seeds = query_seeds(conn)?;
+
+    Ok(StatsOverview {
+        total_images: count_u64(total),
+        rated_images: count_u64(rated),
+        unrated_images: count_u64(total.saturating_sub(rated)),
+        average_rating,
+        total_bytes: count_u64(total_bytes),
+        rating_distribution,
+        parse_statuses,
+        models,
+        samplers,
+        formats,
+        dates,
+        steps,
+        cfg,
+        seeds,
+    })
+}
+
+fn query_groups(conn: &Connection, sql: &str) -> Result<Vec<StatsGroup>> {
+    let mut statement = conn.prepare(sql).context("准备统计查询失败")?;
+    let rows = statement.query_map([], |row| {
+        Ok(StatsGroup {
+            name: row.get(0)?,
+            count: count_u64(row.get(1)?),
+            average_rating: row.get(2)?,
+            bytes: count_u64(row.get(3)?),
+        })
+    })?;
+    let mut groups = Vec::new();
+    for row in rows {
+        groups.push(row?);
+    }
+    Ok(groups)
+}
+
+fn query_dates(conn: &Connection) -> Result<Vec<DateBucket>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT strftime('%Y-%m-%d', i.mtime_ns / 1000000000, 'unixepoch', 'localtime') AS day,
+                    COUNT(*)
+             FROM image i
+             WHERE i.deleted_at IS NULL AND i.mtime_ns > 0
+             GROUP BY day
+             HAVING day IS NOT NULL
+             ORDER BY day ASC",
+        )
+        .context("准备时间统计失败")?;
+    let rows = statement.query_map([], |row| {
+        Ok(DateBucket {
+            date: row.get(0)?,
+            count: count_u64(row.get(1)?),
+        })
+    })?;
+    let mut dates = Vec::new();
+    for row in rows {
+        dates.push(row?);
+    }
+    Ok(dates)
+}
+
+fn query_steps(conn: &Connection) -> Result<Vec<StatsBucket>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT i.steps, COUNT(*), AVG(r.stars)
+             FROM image i
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+             WHERE i.deleted_at IS NULL AND i.steps IS NOT NULL
+             GROUP BY i.steps
+             ORDER BY i.steps ASC
+             LIMIT 200",
+        )
+        .context("准备步数统计失败")?;
+    let rows = statement.query_map([], |row| {
+        let steps = row.get::<_, i64>(0)?;
+        Ok(StatsBucket {
+            label: steps.to_string(),
+            count: count_u64(row.get(1)?),
+            average_rating: row.get(2)?,
+            filter: format!("steps:{steps}"),
+        })
+    })?;
+    let mut buckets = Vec::new();
+    for row in rows {
+        buckets.push(row?);
+    }
+    Ok(buckets)
+}
+
+fn query_cfg(conn: &Connection) -> Result<Vec<StatsBucket>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT i.cfg, COUNT(*), AVG(r.stars)
+             FROM image i
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+             WHERE i.deleted_at IS NULL AND i.cfg IS NOT NULL
+             GROUP BY i.cfg
+             ORDER BY i.cfg ASC
+             LIMIT 200",
+        )
+        .context("准备 CFG 统计失败")?;
+    let rows = statement.query_map([], |row| {
+        let cfg = row.get::<_, f64>(0)?;
+        Ok(StatsBucket {
+            label: format_number(cfg),
+            count: count_u64(row.get(1)?),
+            average_rating: row.get(2)?,
+            filter: format!("cfg:{cfg}"),
+        })
+    })?;
+    let mut buckets = Vec::new();
+    for row in rows {
+        buckets.push(row?);
+    }
+    Ok(buckets)
+}
+
+fn query_seeds(conn: &Connection) -> Result<Vec<StatsBucket>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT CASE
+                WHEN i.seed < 1000 THEN 0
+                WHEN i.seed < 10000 THEN 1
+                WHEN i.seed < 100000 THEN 2
+                WHEN i.seed < 1000000 THEN 3
+                WHEN i.seed < 10000000 THEN 4
+                WHEN i.seed < 100000000 THEN 5
+                WHEN i.seed < 1000000000 THEN 6
+                ELSE 7
+             END AS bucket,
+             COUNT(*), AVG(r.stars)
+             FROM image i
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+             WHERE i.deleted_at IS NULL AND i.seed IS NOT NULL AND i.seed >= 0
+             GROUP BY bucket
+             ORDER BY bucket ASC",
+        )
+        .context("准备 seed 统计失败")?;
+    let rows = statement.query_map([], |row| {
+        let bucket = row.get::<_, i64>(0)?;
+        let (label, filter) = SEED_BUCKETS
+            .get(bucket.max(0) as usize)
+            .copied()
+            .unwrap_or(SEED_BUCKETS[0]);
+        Ok(StatsBucket {
+            label: label.to_string(),
+            count: count_u64(row.get(1)?),
+            average_rating: row.get(2)?,
+            filter: filter.to_string(),
+        })
+    })?;
+    let mut buckets = Vec::new();
+    for row in rows {
+        buckets.push(row?);
+    }
+    Ok(buckets)
+}
+
+fn prompt_term_insights(
+    conn: &Connection,
+    limit: usize,
+    min_count: u32,
+    prior_weight: f64,
+) -> Result<Vec<PromptTermInsight>> {
+    let (global_rated, global_sum): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(r.stars), COALESCE(SUM(r.stars), 0)
+             FROM image i
+             JOIN image_rating r ON r.rel_path = i.rel_path
+             WHERE i.deleted_at IS NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .context("统计全局平均分失败")?;
+    let global_average = if global_rated > 0 {
+        Some(global_sum as f64 / global_rated as f64)
+    } else {
+        None
+    };
+
+    let vocabulary_limit = limit.saturating_mul(5).clamp(limit, 5000);
+    let words = crate::wordcloud::vocabulary_frequencies(conn, vocabulary_limit)?;
+    let mut statement = conn
+        .prepare(
+            "SELECT COUNT(*), COUNT(r.stars), COALESCE(SUM(r.stars), 0)
+             FROM image_fts
+             JOIN image i ON i.id = image_fts.rowid
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+             WHERE image_fts MATCH ?1 AND i.deleted_at IS NULL",
+        )
+        .context("准备提示词评分查询失败")?;
+
+    let mut insights = Vec::new();
+    for word in words {
+        if word.count < u64::from(min_count) {
+            continue;
+        }
+        let match_query = format!("positive:\"{}\"", word.term.replace('"', "\"\""));
+        let (active_count, rated_count, rating_sum): (i64, i64, i64) = match statement
+            .query_row([match_query], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            }) {
+            Ok(values) => values,
+            Err(error) => {
+                tracing::debug!(%error, term = %word.term, "prompt term rating query failed");
+                continue;
+            }
+        };
+        if active_count < i64::from(min_count) {
+            continue;
+        }
+        let average_rating = if rated_count > 0 {
+            Some(rating_sum as f64 / rated_count as f64)
+        } else {
+            None
+        };
+        let bayesian_rating = match (global_average, average_rating) {
+            (Some(global), Some(_)) => Some(
+                (prior_weight * global + rating_sum as f64) / (prior_weight + rated_count as f64),
+            ),
+            _ => None,
+        };
+        insights.push(PromptTermInsight {
+            term: word.term,
+            count: count_u64(active_count),
+            rated_count: count_u64(rated_count),
+            average_rating,
+            bayesian_rating,
+        });
+        if insights.len() >= limit {
+            break;
+        }
+    }
+
+    insights.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then(left.term.cmp(&right.term))
+    });
+    Ok(insights)
+}
+
+fn cache_key(
+    conn: &Connection,
+    root: &Path,
+    limit: u32,
+    min_count: u32,
+    prior_weight: f64,
+) -> Result<String> {
+    let (total, max_indexed): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
+         FROM image WHERE deleted_at IS NULL",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (rated, rating_sum, max_updated): (i64, i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(stars), 0), COALESCE(MAX(updated_at), 0)
+         FROM image_rating",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(format!(
+        "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}|{limit}|{min_count}|{prior_weight}",
+        root.to_string_lossy()
+    ))
+}
+
+fn count_u64(value: i64) -> u64 {
+    value.max(0) as u64
+}
+
+fn format_number(value: f64) -> String {
+    if value.fract().abs() < f64::EPSILON {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE image (
+               id INTEGER PRIMARY KEY,
+               rel_path TEXT NOT NULL,
+               file_size INTEGER NOT NULL,
+               mtime_ns INTEGER NOT NULL,
+               format TEXT NOT NULL,
+               parse_status TEXT NOT NULL,
+               model_name TEXT,
+               sampler TEXT,
+               steps INTEGER,
+               cfg REAL,
+               seed INTEGER,
+               indexed_at INTEGER,
+               deleted_at INTEGER
+             );
+             CREATE TABLE image_rating (
+               rel_path TEXT PRIMARY KEY,
+               stars INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE image_fts USING fts5(
+               positive, negative, model, loras,
+               tokenize = 'unicode61 remove_diacritics 2'
+             );",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO image VALUES
+               (1, 'a.png', 100, 1700000000000000000, 'png', 'ok', 'sdxl', 'euler', 20, 7.0, 1234, 10, NULL),
+               (2, 'b.png', 200, 1700100000000000000, 'png', 'ok', 'sdxl', 'dpmpp', 30, 8.0, 200000, 11, NULL),
+               (3, 'c.png', 300, 1700200000000000000, 'png', 'ok', 'deleted', 'euler', 20, 7.0, 1234, 12, 99);
+             INSERT INTO image_rating VALUES
+               ('a.png', 4, 20),
+               ('b.png', 5, 21),
+               ('c.png', 3, 22);
+             INSERT INTO image_fts(rowid, positive, negative, model, loras) VALUES
+               (1, 'masterpiece red dress', 'lowres', 'sdxl', ''),
+               (2, 'masterpiece blue sky', 'blurry', 'sdxl', ''),
+               (3, 'deleted term', '', 'deleted', '');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn overview_excludes_deleted_images() {
+        let conn = setup_db();
+        let overview = overview(&conn).unwrap();
+        assert_eq!(overview.total_images, 2);
+        assert_eq!(overview.rated_images, 2);
+        assert_eq!(overview.average_rating, Some(4.5));
+        assert_eq!(overview.total_bytes, 300);
+        assert_eq!(overview.rating_distribution[3].count, 1);
+        assert_eq!(overview.rating_distribution[4].count, 1);
+        assert_eq!(overview.models.len(), 1);
+        assert_eq!(overview.models[0].name, "sdxl");
+        assert_eq!(overview.models[0].count, 2);
+        assert_eq!(overview.steps.len(), 2);
+        assert!(!overview.dates.is_empty());
+    }
+
+    #[test]
+    fn prompt_insights_use_ratings_and_bayesian_average() {
+        let conn = setup_db();
+        let insights = prompt_term_insights(&conn, 20, 1, 10.0).unwrap();
+        let masterpiece = insights
+            .iter()
+            .find(|item| item.term == "masterpiece")
+            .unwrap();
+        assert_eq!(masterpiece.count, 2);
+        assert_eq!(masterpiece.rated_count, 2);
+        assert_eq!(masterpiece.average_rating, Some(4.5));
+        assert_eq!(masterpiece.bayesian_rating, Some(4.5));
+
+        let red = insights.iter().find(|item| item.term == "red").unwrap();
+        assert_eq!(red.count, 1);
+        assert_eq!(red.average_rating, Some(4.0));
+        assert!((red.bayesian_rating.unwrap() - 4.4545).abs() < 0.001);
+        assert!(insights.iter().all(|item| item.term != "deleted"));
+    }
+
+    #[test]
+    fn empty_database_returns_empty_stats() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE image (
+               id INTEGER PRIMARY KEY, rel_path TEXT NOT NULL, file_size INTEGER NOT NULL,
+               mtime_ns INTEGER NOT NULL, format TEXT NOT NULL, parse_status TEXT NOT NULL,
+               model_name TEXT, sampler TEXT, steps INTEGER, cfg REAL, seed INTEGER,
+               indexed_at INTEGER, deleted_at INTEGER
+             );
+             CREATE TABLE image_rating (
+               rel_path TEXT PRIMARY KEY, stars INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE image_fts USING fts5(positive, negative, model, loras);",
+        )
+        .unwrap();
+        let overview = overview(&conn).unwrap();
+        assert_eq!(overview.total_images, 0);
+        assert_eq!(overview.average_rating, None);
+        assert!(overview.models.is_empty());
+        assert!(prompt_term_insights(&conn, 10, 1, 10.0).unwrap().is_empty());
+    }
+}

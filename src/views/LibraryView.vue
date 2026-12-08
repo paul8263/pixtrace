@@ -12,6 +12,7 @@ import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
 import WordCloudView from "@/components/wordcloud/WordCloudView.vue";
 import DuplicateView from "@/components/duplicates/DuplicateView.vue";
+import StatsView from "@/components/stats/StatsView.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import ModalTransition from "@/components/common/ModalTransition.vue";
 import { useBatchStore } from "@/stores/batch";
@@ -175,6 +176,7 @@ async function exportResultList() {
       <PromptGroupView v-if="library.viewMode === 'groups'" />
       <WordCloudView v-else-if="library.viewMode === 'wordcloud'" />
       <DuplicateView v-else-if="library.viewMode === 'duplicates'" />
+      <StatsView v-else-if="library.viewMode === 'stats'" />
 
       <template v-else>
         <div class="library-head">

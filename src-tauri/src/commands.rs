@@ -20,6 +20,7 @@ use crate::prompt;
 use crate::ratings;
 use crate::scanner;
 use crate::settings::{self, Settings};
+use crate::stats;
 use crate::thumbs::{self, CacheStats};
 use crate::watcher::WorkspaceWatcher;
 
@@ -41,6 +42,7 @@ pub struct AppState {
     pub rating_snapshot: ratings::RatingSnapshot,
     pub batch: batch::BatchService,
     pub fingerprint: fingerprint::FingerprintService,
+    pub stats: stats::StatsService,
     pub watcher: WorkspaceWatcher,
     pub rescan_lock: Mutex<()>,
 }
@@ -56,6 +58,7 @@ impl AppState {
             rating_snapshot: ratings::RatingSnapshot::default(),
             batch: batch::BatchService::default(),
             fingerprint: fingerprint::FingerprintService::default(),
+            stats: stats::StatsService::default(),
             watcher: WorkspaceWatcher::new(),
             rescan_lock: Mutex::new(()),
         }

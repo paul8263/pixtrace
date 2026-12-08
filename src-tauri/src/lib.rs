@@ -14,6 +14,7 @@ pub mod protocol;
 pub mod ratings;
 pub mod scanner;
 pub mod settings;
+pub mod stats;
 pub mod thumbs;
 pub mod watcher;
 pub mod wordcloud;
@@ -112,6 +113,8 @@ pub fn run() {
             organize::create_saved_query,
             organize::update_saved_query,
             organize::delete_saved_query,
+            stats::get_stats_overview,
+            stats::get_prompt_term_insights,
         ])
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();

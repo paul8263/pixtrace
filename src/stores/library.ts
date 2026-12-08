@@ -33,7 +33,22 @@ const HISTORY_LIMIT = 20;
 const HISTORY_KEY_PREFIX = "pixtrace.searchHistory:";
 
 export type RatingMode = "min" | "exact";
-export type LibraryViewMode = "grid" | "groups" | "wordcloud" | "duplicates";
+export type LibraryViewMode =
+  | "grid"
+  | "groups"
+  | "wordcloud"
+  | "duplicates"
+  | "stats";
+
+export interface StatsFilter {
+  term?: string;
+  model?: string;
+  sampler?: string;
+  formats?: string[];
+  parseStatuses?: string[];
+  rating?: number;
+  unrated?: boolean;
+}
 export type DeleteTarget =
   | { kind: "image"; image: ImageSummary; fromCompare?: boolean }
   | { kind: "selection"; keepLabel?: string };
@@ -612,6 +627,41 @@ export const useLibraryStore = defineStore("library", () => {
     void reset();
   }
 
+  function applyStatsFilter(filter: StatsFilter) {
+    cancelQueryTimer();
+    query.value = "";
+    model.value = filter.model ?? null;
+    sampler.value = filter.sampler ?? null;
+    hasWorkflow.value = false;
+    rating.value = filter.rating ?? null;
+    unrated.value = filter.unrated ?? false;
+    if (filter.rating !== undefined) {
+      ratingMode.value = "exact";
+    }
+    promptHash.value = null;
+    activeGroup.value = null;
+    resetAdvancedFilters();
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
+    if (filter.formats?.length) {
+      formats.value = [...filter.formats];
+    }
+    if (filter.parseStatuses?.length) {
+      parseStatuses.value = [...filter.parseStatuses];
+    }
+    if (filter.term?.trim()) {
+      const result = addQueryTerm("", filter.term, false);
+      query.value = result.query;
+    }
+    searchPending.value = false;
+    recordSearchHistory();
+    viewMode.value = "grid";
+    void reset();
+  }
+
   function setModel(value: string | null) {
     const next = value || null;
     if (model.value === next) return;
@@ -902,6 +952,32 @@ export const useLibraryStore = defineStore("library", () => {
     cancelQueryTimer();
     searchPending.value = false;
     viewMode.value = "duplicates";
+    activeIndex.value = null;
+    directItem.value = null;
+    contextMenu.value = null;
+    selection.clear();
+    useCompareStore().clear();
+  }
+
+  function showStats() {
+    cancelQueryTimer();
+    query.value = "";
+    model.value = null;
+    sampler.value = null;
+    hasWorkflow.value = false;
+    rating.value = null;
+    unrated.value = false;
+    promptHash.value = null;
+    activeGroup.value = null;
+    resetAdvancedFilters();
+    tagIds.value = [];
+    tagMode.value = "any";
+    favoriteOnly.value = false;
+    albumId.value = null;
+    activeSavedQueryId.value = null;
+    searchPending.value = false;
+    searchWarnings.value = [];
+    viewMode.value = "stats";
     activeIndex.value = null;
     directItem.value = null;
     contextMenu.value = null;
@@ -1273,6 +1349,7 @@ export const useLibraryStore = defineStore("library", () => {
     setQuery,
     addSearchTerm,
     applyQuery,
+    applyStatsFilter,
     setModel,
     setSampler,
     setHasWorkflow,
@@ -1311,6 +1388,7 @@ export const useLibraryStore = defineStore("library", () => {
     showGroups,
     showWordCloud,
     showDuplicates,
+    showStats,
     openGroup,
     setRating,
     clearError,

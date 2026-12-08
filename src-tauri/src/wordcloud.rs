@@ -98,7 +98,10 @@ fn suggest_prompt_terms_impl(
     }
 }
 
-fn vocabulary_frequencies(conn: &Connection, limit: usize) -> anyhow::Result<Vec<WordFrequency>> {
+pub(crate) fn vocabulary_frequencies(
+    conn: &Connection,
+    limit: usize,
+) -> anyhow::Result<Vec<WordFrequency>> {
     conn.execute_batch(
         "DROP TABLE IF EXISTS temp.image_fts_vocab;
          CREATE VIRTUAL TABLE temp.image_fts_vocab
