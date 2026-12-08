@@ -78,6 +78,7 @@ struct RawToken {
 
 const FIELDS: &[&str] = &[
     "model", "sampler", "lora", "seed", "steps", "cfg", "rating", "date", "size", "format", "has",
+    "status",
 ];
 
 pub fn parse_query(input: &str) -> ParsedQuery {
@@ -156,6 +157,7 @@ fn parse_field_token(token: &RawToken, parsed: &mut ParsedQuery) -> bool {
             "sampler" => parse_list(value, token.exclude, false, &mut parsed.filters.samplers),
             "lora" => parse_list(value, token.exclude, false, &mut parsed.filters.loras),
             "format" => parse_format(value, token.exclude, &mut parsed.filters.formats),
+            "status" => parse_list(value, token.exclude, true, &mut parsed.filters.statuses),
             "seed" => parse_i64_filter(value, token.exclude)
                 .map(|filter| parsed.filters.seeds.push(filter)),
             "steps" => parse_i64_filter(value, token.exclude)
@@ -163,8 +165,15 @@ fn parse_field_token(token: &RawToken, parsed: &mut ParsedQuery) -> bool {
             "cfg" => {
                 parse_f64_filter(value, token.exclude).map(|filter| parsed.filters.cfg.push(filter))
             }
-            "rating" => parse_rating_filter(value, token.exclude)
-                .map(|filter| parsed.filters.ratings.push(filter)),
+            "rating" => {
+                if value.eq_ignore_ascii_case("unrated") {
+                    parsed.filters.unrated = !token.exclude;
+                    Ok(())
+                } else {
+                    parse_rating_filter(value, token.exclude)
+                        .map(|filter| parsed.filters.ratings.push(filter))
+                }
+            }
             "date" => parse_date_filter(value, token.exclude)
                 .map(|filter| parsed.filters.dates.push(filter)),
             "size" => parse_size_filter(value, token.exclude)
@@ -508,6 +517,15 @@ mod tests {
         assert_eq!(parsed.filters.sizes[0].height_min, Some(768));
         assert_eq!(parsed.filters.dates[0].from.as_deref(), Some("2026-01-01"));
         assert_eq!(parsed.filters.dates[0].to.as_deref(), Some("2026-06-30"));
+    }
+
+    #[test]
+    fn parses_status_and_unrated_rating() {
+        let parsed = parse_query("status:partial rating:unrated");
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.filters.statuses[0].values, vec!["partial"]);
+        assert!(parsed.filters.unrated);
+        assert!(parsed.filters.ratings.is_empty());
     }
 
     #[test]

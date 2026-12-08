@@ -29,7 +29,7 @@
 - 中英文分词：英文按词切分并保留下划线，中文 / 日文 / 韩文使用 `jieba-rs`。
 - SQLite FTS5 倒排索引与 BM25 相关度排序；索引与查询共用同一套分词。
 - 检索语法：空格分隔为 AND，`"短语"` 精确匹配，`-词` 排除，例如 `masterpiece "red dress" -lowres`。
-- 字段检索：`model:`、`sampler:`、`lora:`、`seed:`、`steps:`、`cfg:`、`rating:`、`date:`、`size:`、`format:`、`has:`；支持比较与区间，如 `steps:>=20`、`cfg:5..8`、`size:>=1024x1024`。
+- 字段检索：`model:`、`sampler:`、`lora:`、`seed:`、`steps:`、`cfg:`、`rating:`、`date:`、`size:`、`format:`、`status:`、`has:`；支持比较与区间，如 `steps:>=20`、`cfg:5..8`、`size:>=1024x1024`、`rating:unrated`。
 - 词块搜索框：空格提交词块，悬停显示删除按钮，点击词块可内联编辑；输入框为空时按 `Backspace` / `Delete` 先选中最后一个词块，再次按下删除该词块；粘贴检索式自动拆分；输入字段前缀时提供补全。
 - 输入普通提示词前缀时自动提示工作区中已存在的提示词，`Tab` 补全；字段前缀仍优先提供字段值补全。
 - 侧栏支持模型、采样器、LoRA、格式、解析状态、日期、分辨率、步数、CFG、工作流和评级筛选，可与字段检索组合。

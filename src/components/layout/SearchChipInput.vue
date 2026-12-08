@@ -86,6 +86,10 @@ const fieldSuggestions = computed<Suggestion[]>(() => {
     case "format":
       values = ["png", "jpg", "jpeg", "webp"];
       break;
+    case "status":
+      values = ["ok", "partial", "no_meta", "error", "pending"];
+      hint = "解析状态";
+      break;
     case "has":
       values = ["workflow", "lora", "error"];
       break;
@@ -98,8 +102,8 @@ const fieldSuggestions = computed<Suggestion[]>(() => {
       hint = ">=N 或 N..M";
       break;
     case "rating":
-      values = [">=4", "4..5"];
-      hint = "1–5 星";
+      values = [">=4", "4..5", "unrated"];
+      hint = "1–5 星或 unrated";
       break;
     case "seed":
       values = ["12345", "1000..2000"];

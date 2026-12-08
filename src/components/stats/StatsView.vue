@@ -122,13 +122,21 @@ const ratingRows = computed(() => {
     key: `stars-${stars}`,
     label: `${stars} 星`,
     count: counts.get(stars) ?? 0,
-    action: () => library.applyStatsFilter({ rating: stars }),
+    action: () =>
+      library.applyStatsFilter({
+        rating: stars,
+        term: `rating:${stars}`,
+      }),
   }));
   rows.push({
     key: "unrated",
     label: "未评级",
     count: data.unratedImages,
-    action: () => library.applyStatsFilter({ unrated: true }),
+    action: () =>
+      library.applyStatsFilter({
+        unrated: true,
+        term: "rating:unrated",
+      }),
   });
   const max = Math.max(1, ...rows.map((row) => row.count));
   const total = Math.max(1, data.totalImages);
@@ -210,20 +218,38 @@ const sortedInsights = computed(() => {
 });
 
 function selectModel(item: StatsBarItem) {
-  if (item.label !== "未知") library.applyStatsFilter({ model: item.label });
+  if (item.label !== "未知") {
+    library.applyStatsFilter({
+      model: item.label,
+      term: `model:${item.label}`,
+    });
+  }
 }
 
 function selectSampler(item: StatsBarItem) {
-  if (item.label !== "未知") library.applyStatsFilter({ sampler: item.label });
+  if (item.label !== "未知") {
+    library.applyStatsFilter({
+      sampler: item.label,
+      term: `sampler:${item.label}`,
+    });
+  }
 }
 
 function selectFormat(item: StatsBarItem) {
-  if (item.label !== "未知") library.applyStatsFilter({ formats: [item.label] });
+  if (item.label !== "未知") {
+    library.applyStatsFilter({
+      formats: [item.label],
+      term: `format:${item.label}`,
+    });
+  }
 }
 
 function selectParseStatus(item: StatsBarItem) {
   if (item.key !== "未知") {
-    library.applyStatsFilter({ parseStatuses: [item.key] });
+    library.applyStatsFilter({
+      parseStatuses: [item.key],
+      term: `status:${item.key}`,
+    });
   }
 }
 
