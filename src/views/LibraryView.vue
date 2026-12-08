@@ -10,7 +10,7 @@ import ExportDialog from "@/components/library/ExportDialog.vue";
 import ImageContextMenu from "@/components/library/ImageContextMenu.vue";
 import SelectionActionBar from "@/components/library/SelectionActionBar.vue";
 import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
-import WordCloudView from "@/components/wordcloud/WordCloudView.vue";
+import PromptAnalysisView from "@/components/wordcloud/PromptAnalysisView.vue";
 import DuplicateView from "@/components/duplicates/DuplicateView.vue";
 import StatsView from "@/components/stats/StatsView.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -174,7 +174,7 @@ async function exportResultList() {
 
     <template v-else>
       <PromptGroupView v-if="library.viewMode === 'groups'" />
-      <WordCloudView v-else-if="library.viewMode === 'wordcloud'" />
+      <PromptAnalysisView v-else-if="library.viewMode === 'promptAnalysis'" />
       <DuplicateView v-else-if="library.viewMode === 'duplicates'" />
       <StatsView v-else-if="library.viewMode === 'stats'" />
 

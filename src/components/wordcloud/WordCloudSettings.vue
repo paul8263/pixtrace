@@ -122,10 +122,10 @@ onBeforeUnmount(() => {
       class="settings-panel wordcloud-settings"
       role="dialog"
       aria-modal="true"
-      aria-label="词云选项"
+      aria-label="提示词分析选项"
     >
       <header class="settings-head">
-        <h2>词云选项</h2>
+        <h2>提示词分析选项</h2>
         <button
           class="settings-close"
           type="button"
@@ -182,7 +182,7 @@ onBeforeUnmount(() => {
             placeholder="每行一个词或短语，例如：&#10;best quality&#10;masterpiece"
           />
           <p class="muted wordcloud-settings-hint">
-            修改列表会自动开启“隐藏常见词”；每行按检索分词规则展开后过滤，只影响词云展示，不影响索引与搜索。
+            修改列表会自动开启“隐藏常见词”；每行按检索分词规则展开后过滤，只影响词云和评分洞察的展示，不影响索引与搜索。
           </p>
         </div>
 

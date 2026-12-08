@@ -1,11 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import {
-  getPromptTermInsights,
-  getStatsOverview,
-  type PromptTermInsight,
-  type StatsOverview,
-} from "@/api/backend";
+import { computed, onMounted, ref, watch } from "vue";
+import { getStatsOverview, type StatsOverview } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import { useWorkspaceStore } from "@/stores/workspace";
 import {
@@ -16,21 +11,13 @@ import {
 } from "@/utils/statsFormat";
 import StatsBarList from "./StatsBarList.vue";
 import StatsHeatmap from "./StatsHeatmap.vue";
-import PromptInsightsTable from "./PromptInsightsTable.vue";
 
 const library = useLibraryStore();
 const workspace = useWorkspaceStore();
 
 const overview = ref<StatsOverview | null>(null);
-const insights = ref<PromptTermInsight[]>([]);
 const loading = ref(true);
-const insightsLoading = ref(false);
 const error = ref<string | null>(null);
-const insightsError = ref<string | null>(null);
-const minCount = ref(3);
-const limit = ref(100);
-const sort = ref<"count" | "average" | "bayesian">("bayesian");
-let insightsTimer: ReturnType<typeof setTimeout> | null = null;
 
 const STATUS_LABELS: Record<string, string> = {
   ok: "已解析",
@@ -52,36 +39,10 @@ async function loadOverview() {
   }
 }
 
-async function loadInsights() {
-  insightsLoading.value = true;
-  insightsError.value = null;
-  try {
-    insights.value = await getPromptTermInsights({
-      limit: limit.value,
-      minCount: minCount.value,
-      priorWeight: 10,
-    });
-  } catch (cause) {
-    insightsError.value = String(cause);
-  } finally {
-    insightsLoading.value = false;
-  }
-}
-
 function loadAll() {
   void loadOverview();
-  void loadInsights();
 }
 
-function scheduleInsights() {
-  window.clearTimeout(insightsTimer ?? undefined);
-  insightsTimer = window.setTimeout(() => {
-    insightsTimer = null;
-    void loadInsights();
-  }, 220);
-}
-
-watch([minCount, limit], scheduleInsights);
 watch(
   () => workspace.workspace?.root,
   () => {
@@ -201,22 +162,6 @@ const seedItems = computed(() =>
   bucketItems(overview.value?.seeds ?? [], "seed"),
 );
 
-const sortedInsights = computed(() => {
-  const result = [...insights.value];
-  const score = (item: PromptTermInsight) => {
-    if (sort.value === "count") return item.count;
-    if (sort.value === "average") return item.averageRating ?? -1;
-    return item.bayesianRating ?? -1;
-  };
-  result.sort(
-    (left, right) =>
-      score(right) - score(left) ||
-      right.count - left.count ||
-      left.term.localeCompare(right.term),
-  );
-  return result;
-});
-
 function selectModel(item: StatsBarItem) {
   if (item.label !== "未知") {
     library.applyStatsFilter({
@@ -262,9 +207,6 @@ function selectDate(date: string) {
 }
 
 onMounted(loadAll);
-onBeforeUnmount(() => {
-  window.clearTimeout(insightsTimer ?? undefined);
-});
 </script>
 
 <template>
@@ -278,10 +220,17 @@ onBeforeUnmount(() => {
         <button
           class="button ghost"
           type="button"
-          :disabled="loading || insightsLoading"
+          @click="library.showPromptAnalysis()"
+        >
+          提示词分析
+        </button>
+        <button
+          class="button ghost"
+          type="button"
+          :disabled="loading"
           @click="loadAll"
         >
-          {{ loading || insightsLoading ? "统计中…" : "刷新统计" }}
+          {{ loading ? "统计中…" : "刷新统计" }}
         </button>
       </div>
     </div>
@@ -408,19 +357,6 @@ onBeforeUnmount(() => {
           @select="selectBucket"
         />
       </div>
-
-      <PromptInsightsTable
-        :items="sortedInsights"
-        :loading="insightsLoading"
-        :error="insightsError"
-        :min-count="minCount"
-        :limit="limit"
-        :sort="sort"
-        @min-count-change="minCount = $event"
-        @limit-change="limit = $event"
-        @sort-change="sort = $event"
-        @select="library.applyStatsFilter({ term: $event })"
-      />
     </template>
   </section>
 </template>

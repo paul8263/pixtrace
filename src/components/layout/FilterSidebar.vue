@@ -40,7 +40,9 @@ const allActive = computed(
     !library.isSearching,
 );
 const groupsActive = computed(() => library.viewMode === "groups");
-const wordCloudActive = computed(() => library.viewMode === "wordcloud");
+const wordCloudActive = computed(
+  () => library.viewMode === "promptAnalysis",
+);
 const duplicatesActive = computed(() => library.viewMode === "duplicates");
 const statsActive = computed(() => library.viewMode === "stats");
 const favoriteActive = computed(
@@ -82,9 +84,9 @@ function showGroups() {
   library.showGroups();
 }
 
-function showWordCloud() {
+function showPromptAnalysis() {
   goLibrary();
-  library.showWordCloud();
+  library.showPromptAnalysis();
 }
 
 function showDuplicates() {
@@ -270,9 +272,9 @@ function dateValue(event: Event): string | null {
         class="nav-item"
         :class="{ active: wordCloudActive }"
         type="button"
-        @click="showWordCloud"
+        @click="showPromptAnalysis"
       >
-        <span>提示词词云</span>
+        <span>提示词分析</span>
       </button>
       <button
         class="nav-item"

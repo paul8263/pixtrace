@@ -3963,6 +3963,44 @@ body.diff-resizing {
   height: 100%;
 }
 
+.prompt-analysis-view {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.prompt-analysis-tabs {
+  align-self: flex-start;
+  margin: 0 18px 8px;
+}
+
+.prompt-analysis-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.wordcloud-panel {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.wordcloud-panel > .stats-empty,
+.wordcloud-panel > .library-error {
+  margin: 0 18px;
+}
+
+.wordcloud-panel .wordcloud-canvas {
+  min-height: 260px;
+}
+
 .wordcloud-actions {
   display: flex;
   align-items: center;

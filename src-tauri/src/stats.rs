@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -83,28 +84,30 @@ pub struct PromptTermInsight {
     pub bayesian_rating: Option<f64>,
 }
 
-#[derive(Default)]
-pub struct StatsService {
-    cached_insights: Mutex<Option<CachedInsights>>,
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTermAnalysisResult {
+    pub items: Vec<PromptTermInsight>,
+    pub hidden_count: u64,
 }
 
-struct CachedInsights {
-    key: String,
-    insights: Vec<PromptTermInsight>,
+#[derive(Default)]
+pub struct StatsService {
+    cached_analysis: Mutex<HashMap<String, PromptTermAnalysisResult>>,
 }
 
 impl StatsService {
-    fn get(&self, key: &str) -> Option<Vec<PromptTermInsight>> {
-        let cache = self.cached_insights.lock().ok()?;
-        cache
-            .as_ref()
-            .filter(|cached| cached.key == key)
-            .map(|cached| cached.insights.clone())
+    fn get(&self, key: &str) -> Option<PromptTermAnalysisResult> {
+        let cache = self.cached_analysis.lock().ok()?;
+        cache.get(key).cloned()
     }
 
-    fn set(&self, key: String, insights: Vec<PromptTermInsight>) {
-        if let Ok(mut cache) = self.cached_insights.lock() {
-            *cache = Some(CachedInsights { key, insights });
+    fn set(&self, key: String, result: PromptTermAnalysisResult) {
+        if let Ok(mut cache) = self.cached_analysis.lock() {
+            if cache.len() >= 8 {
+                cache.clear();
+            }
+            cache.insert(key, result);
         }
     }
 }
@@ -127,46 +130,57 @@ pub async fn get_stats_overview(app: AppHandle) -> Result<StatsOverview, String>
 }
 
 #[tauri::command]
-pub async fn get_prompt_term_insights(
+pub async fn get_prompt_term_analysis(
     app: AppHandle,
     limit: Option<u32>,
     min_count: Option<u32>,
+    stop_words: Option<Vec<String>>,
+    include_ratings: Option<bool>,
     prior_weight: Option<f64>,
-) -> Result<Vec<PromptTermInsight>, String> {
+) -> Result<PromptTermAnalysisResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let limit = limit.unwrap_or(DEFAULT_TERM_LIMIT).clamp(1, 500);
         let min_count = min_count.unwrap_or(DEFAULT_MIN_COUNT).clamp(1, 10_000);
         let prior_weight = prior_weight
             .unwrap_or(DEFAULT_PRIOR_WEIGHT)
             .clamp(0.0, 1_000.0);
+        let stop_words = stop_words.unwrap_or_default();
+        let include_ratings = include_ratings.unwrap_or(false);
         let state = app.state::<AppState>();
         let workspace = state
             .workspace
             .lock()
             .map_err(|_| "工作区状态锁已损坏".to_string())?;
         let Some(workspace) = workspace.as_ref() else {
-            return Ok(Vec::new());
+            return Ok(PromptTermAnalysisResult {
+                items: Vec::new(),
+                hidden_count: 0,
+            });
         };
         let key = cache_key(
             &workspace.db,
             &workspace.root,
             limit,
             min_count,
+            &stop_words,
+            include_ratings,
             prior_weight,
         )
         .map_err(|error| error.to_string())?;
         if let Some(cached) = state.stats.get(&key) {
             return Ok(cached);
         }
-        let insights = prompt_term_insights(
+        let result = prompt_term_analysis(
             &workspace.db,
             limit.min(500) as usize,
             min_count,
+            &stop_words,
+            include_ratings,
             prior_weight,
         )
         .map_err(|error| error.to_string())?;
-        state.stats.set(key, insights.clone());
-        Ok(insights)
+        state.stats.set(key, result.clone());
+        Ok(result)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -421,89 +435,124 @@ fn query_seeds(conn: &Connection) -> Result<Vec<StatsBucket>> {
     Ok(buckets)
 }
 
-fn prompt_term_insights(
+fn prompt_term_analysis(
     conn: &Connection,
     limit: usize,
     min_count: u32,
+    stop_words: &[String],
+    include_ratings: bool,
     prior_weight: f64,
-) -> Result<Vec<PromptTermInsight>> {
-    let (global_rated, global_sum): (i64, i64) = conn
-        .query_row(
-            "SELECT COUNT(r.stars), COALESCE(SUM(r.stars), 0)
-             FROM image i
-             JOIN image_rating r ON r.rel_path = i.rel_path
-             WHERE i.deleted_at IS NULL",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .context("统计全局平均分失败")?;
-    let global_average = if global_rated > 0 {
-        Some(global_sum as f64 / global_rated as f64)
-    } else {
-        None
-    };
+) -> Result<PromptTermAnalysisResult> {
+    let stop_terms: HashSet<String> = stop_words
+        .iter()
+        .flat_map(|term| crate::prompt::search_tokens(term))
+        .collect();
+    let words = crate::wordcloud::vocabulary_frequencies(conn, 5000)?;
+    let qualified: Vec<_> = words
+        .into_iter()
+        .filter(|word| word.count >= u64::from(min_count))
+        .collect();
+    let hidden_count = qualified
+        .iter()
+        .filter(|word| stop_terms.contains(&word.term))
+        .count() as u64;
+    let candidates = qualified
+        .into_iter()
+        .filter(|word| !stop_terms.contains(&word.term));
 
-    let vocabulary_limit = limit.saturating_mul(5).clamp(limit, 5000);
-    let words = crate::wordcloud::vocabulary_frequencies(conn, vocabulary_limit)?;
-    let mut statement = conn
-        .prepare(
-            "SELECT COUNT(*), COUNT(r.stars), COALESCE(SUM(r.stars), 0)
-             FROM image_fts
-             JOIN image i ON i.id = image_fts.rowid
-             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
-             WHERE image_fts MATCH ?1 AND i.deleted_at IS NULL",
-        )
-        .context("准备提示词评分查询失败")?;
-
-    let mut insights = Vec::new();
-    for word in words {
-        if word.count < u64::from(min_count) {
-            continue;
-        }
-        let match_query = format!("positive:\"{}\"", word.term.replace('"', "\"\""));
-        let (active_count, rated_count, rating_sum): (i64, i64, i64) = match statement
-            .query_row([match_query], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            }) {
-            Ok(values) => values,
-            Err(error) => {
-                tracing::debug!(%error, term = %word.term, "prompt term rating query failed");
-                continue;
-            }
-        };
-        if active_count < i64::from(min_count) {
-            continue;
-        }
-        let average_rating = if rated_count > 0 {
-            Some(rating_sum as f64 / rated_count as f64)
+    let (global_average, mut statement) = if include_ratings {
+        let (global_rated, global_sum): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(r.stars), COALESCE(SUM(r.stars), 0)
+                 FROM image i
+                 JOIN image_rating r ON r.rel_path = i.rel_path
+                 WHERE i.deleted_at IS NULL",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .context("统计全局平均分失败")?;
+        let average = if global_rated > 0 {
+            Some(global_sum as f64 / global_rated as f64)
         } else {
             None
         };
-        let bayesian_rating = match (global_average, average_rating) {
-            (Some(global), Some(_)) => Some(
-                (prior_weight * global + rating_sum as f64) / (prior_weight + rated_count as f64),
-            ),
-            _ => None,
-        };
-        insights.push(PromptTermInsight {
-            term: word.term,
-            count: count_u64(active_count),
-            rated_count: count_u64(rated_count),
-            average_rating,
-            bayesian_rating,
-        });
-        if insights.len() >= limit {
+        let statement = conn
+            .prepare(
+                "SELECT COUNT(*), COUNT(r.stars), COALESCE(SUM(r.stars), 0)
+                 FROM image_fts
+                 JOIN image i ON i.id = image_fts.rowid
+                 LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+                 WHERE image_fts MATCH ?1 AND i.deleted_at IS NULL",
+            )
+            .context("准备提示词评分查询失败")?;
+        (average, Some(statement))
+    } else {
+        (None, None)
+    };
+
+    let mut items = Vec::new();
+    for word in candidates {
+        if items.len() >= limit {
             break;
+        }
+        if include_ratings {
+            let Some(statement) = statement.as_mut() else {
+                continue;
+            };
+            let match_query = format!("positive:\"{}\"", word.term.replace('"', "\"\""));
+            let (active_count, rated_count, rating_sum): (i64, i64, i64) = match statement
+                .query_row([match_query], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                }) {
+                Ok(values) => values,
+                Err(error) => {
+                    tracing::debug!(%error, term = %word.term, "prompt term rating query failed");
+                    continue;
+                }
+            };
+            if active_count < i64::from(min_count) {
+                continue;
+            }
+            let average_rating = if rated_count > 0 {
+                Some(rating_sum as f64 / rated_count as f64)
+            } else {
+                None
+            };
+            let bayesian_rating = match (global_average, average_rating) {
+                (Some(global), Some(_)) => Some(
+                    (prior_weight * global + rating_sum as f64)
+                        / (prior_weight + rated_count as f64),
+                ),
+                _ => None,
+            };
+            items.push(PromptTermInsight {
+                term: word.term,
+                count: count_u64(active_count),
+                rated_count: count_u64(rated_count),
+                average_rating,
+                bayesian_rating,
+            });
+        } else {
+            items.push(PromptTermInsight {
+                term: word.term,
+                count: word.count,
+                rated_count: 0,
+                average_rating: None,
+                bayesian_rating: None,
+            });
         }
     }
 
-    insights.sort_by(|left, right| {
+    items.sort_by(|left, right| {
         right
             .count
             .cmp(&left.count)
             .then(left.term.cmp(&right.term))
     });
-    Ok(insights)
+    Ok(PromptTermAnalysisResult {
+        items,
+        hidden_count,
+    })
 }
 
 fn cache_key(
@@ -511,6 +560,8 @@ fn cache_key(
     root: &Path,
     limit: u32,
     min_count: u32,
+    stop_words: &[String],
+    include_ratings: bool,
     prior_weight: f64,
 ) -> Result<String> {
     let (total, max_indexed): (i64, i64) = conn.query_row(
@@ -525,9 +576,17 @@ fn cache_key(
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
+    let mut stops: Vec<String> = stop_words
+        .iter()
+        .map(|word| word.trim().to_lowercase())
+        .filter(|word| !word.is_empty())
+        .collect();
+    stops.sort();
+    stops.dedup();
     Ok(format!(
-        "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}|{limit}|{min_count}|{prior_weight}",
-        root.to_string_lossy()
+        "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}|{limit}|{min_count}|{include_ratings}|{prior_weight}|{}",
+        root.to_string_lossy(),
+        stops.join("\u{1f}")
     ))
 }
 
@@ -615,10 +674,11 @@ mod tests {
     }
 
     #[test]
-    fn prompt_insights_use_ratings_and_bayesian_average() {
+    fn prompt_analysis_uses_ratings_and_bayesian_average() {
         let conn = setup_db();
-        let insights = prompt_term_insights(&conn, 20, 1, 10.0).unwrap();
-        let masterpiece = insights
+        let analysis = prompt_term_analysis(&conn, 20, 1, &[], true, 10.0).unwrap();
+        let masterpiece = analysis
+            .items
             .iter()
             .find(|item| item.term == "masterpiece")
             .unwrap();
@@ -627,11 +687,32 @@ mod tests {
         assert_eq!(masterpiece.average_rating, Some(4.5));
         assert_eq!(masterpiece.bayesian_rating, Some(4.5));
 
-        let red = insights.iter().find(|item| item.term == "red").unwrap();
+        let red = analysis
+            .items
+            .iter()
+            .find(|item| item.term == "red")
+            .unwrap();
         assert_eq!(red.count, 1);
         assert_eq!(red.average_rating, Some(4.0));
         assert!((red.bayesian_rating.unwrap() - 4.4545).abs() < 0.001);
-        assert!(insights.iter().all(|item| item.term != "deleted"));
+        assert!(analysis.items.iter().all(|item| item.term != "deleted"));
+    }
+
+    #[test]
+    fn prompt_analysis_filters_stop_words_and_skips_ratings() {
+        let conn = setup_db();
+        let analysis =
+            prompt_term_analysis(&conn, 20, 1, &["masterpiece".to_string()], false, 10.0).unwrap();
+        assert_eq!(analysis.hidden_count, 1);
+        assert!(analysis.items.iter().all(|item| item.term != "masterpiece"));
+        let red = analysis
+            .items
+            .iter()
+            .find(|item| item.term == "red")
+            .unwrap();
+        assert_eq!(red.count, 1);
+        assert_eq!(red.rated_count, 0);
+        assert_eq!(red.average_rating, None);
     }
 
     #[test]
@@ -654,6 +735,9 @@ mod tests {
         assert_eq!(overview.total_images, 0);
         assert_eq!(overview.average_rating, None);
         assert!(overview.models.is_empty());
-        assert!(prompt_term_insights(&conn, 10, 1, 10.0).unwrap().is_empty());
+        assert!(prompt_term_analysis(&conn, 10, 1, &[], true, 10.0)
+            .unwrap()
+            .items
+            .is_empty());
     }
 }

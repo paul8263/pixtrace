@@ -1,20 +1,9 @@
 <script setup lang="ts">
 import CloudLayout from "d3-cloud";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import {
-  expandPromptTerms,
-  getPromptWordFrequencies,
-  type WordFrequency,
-} from "@/api/backend";
-import WordCloudSettings from "@/components/wordcloud/WordCloudSettings.vue";
-import ModalTransition from "@/components/common/ModalTransition.vue";
+import type { WordFrequency } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import { queryTermState } from "@/utils/searchQuery";
-import {
-  loadWordCloudConfig,
-  saveWordCloudConfig,
-  type WordCloudConfig,
-} from "@/utils/wordCloudConfig";
 
 interface CloudWord {
   text: string;
@@ -28,44 +17,21 @@ interface RenderWord extends CloudWord {
   y: number;
 }
 
-const FONT_FAMILY = "Segoe UI, Microsoft YaHei, sans-serif";
+const props = defineProps<{
+  words: WordFrequency[];
+  loading: boolean;
+  error: string | null;
+}>();
 
+const FONT_FAMILY = "Segoe UI, Microsoft YaHei, sans-serif";
 const library = useLibraryStore();
 const container = ref<HTMLDivElement | null>(null);
-const config = ref<WordCloudConfig>(loadWordCloudConfig());
-const frequencies = ref<WordFrequency[]>([]);
-const stopTerms = ref<string[]>([]);
 const placed = ref<RenderWord[]>([]);
-const loading = ref(true);
-const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
-const settingsOpen = ref(false);
 const width = ref(800);
 const height = ref(520);
 
-const stopSet = computed(() => new Set(stopTerms.value));
-const filteredWords = computed(() => {
-  const stopWords = stopSet.value;
-  return frequencies.value
-    .filter((word) => word.count >= config.value.minCount)
-    .filter(
-      (word) => !config.value.hideStopWords || !stopWords.has(word.term),
-    )
-    .slice(0, config.value.limit);
-});
-const topWords = computed(() => filteredWords.value.slice(0, 50));
-const hiddenCount = computed(() => {
-  if (!config.value.hideStopWords) return 0;
-  const stopWords = stopSet.value;
-  return frequencies.value.filter(
-    (word) => word.count >= config.value.minCount && stopWords.has(word.term),
-  ).length;
-});
-const summary = computed(() => {
-  return hiddenCount.value > 0
-    ? `${filteredWords.value.length} 词 · 至少 ${config.value.minCount} 张 · 隐藏 ${hiddenCount.value} 个常见词`
-    : `${filteredWords.value.length} 词 · 至少 ${config.value.minCount} 张`;
-});
+const topWords = computed(() => props.words.slice(0, 50));
 
 const palette = [
   "var(--accent)",
@@ -125,17 +91,16 @@ function scheduleRender() {
 function renderCloud() {
   window.clearTimeout(renderTimer ?? undefined);
   renderTimer = null;
-  const words = filteredWords.value;
-  if (!container.value || words.length === 0) {
+  if (!container.value || props.words.length === 0) {
     placed.value = [];
     return;
   }
   measure();
-  const counts = words.map((word) => word.count);
+  const counts = props.words.map((word) => word.count);
   const min = Math.min(...counts);
   const max = Math.max(...counts);
   const range = Math.max(1, max - min);
-  const cloudWords: CloudWord[] = words.map((word) => {
+  const cloudWords: CloudWord[] = props.words.map((word) => {
     const ratio =
       max === min
         ? 0.5
@@ -177,34 +142,10 @@ function renderCloud() {
   placed.value = result;
 }
 
-async function loadData() {
-  loading.value = true;
-  error.value = null;
-  try {
-    const words = await getPromptWordFrequencies(5000);
-    frequencies.value = words;
-    await refreshStopTerms();
-  } catch (cause) {
-    error.value = String(cause);
-  } finally {
-    loading.value = false;
-    await nextTick();
-    observeContainer();
-    measure();
-    renderCloud();
-  }
-}
-
 function observeContainer() {
   if (!resizeObserver) return;
   resizeObserver.disconnect();
   if (container.value) resizeObserver.observe(container.value);
-}
-
-async function refreshStopTerms() {
-  stopTerms.value = config.value.stopWords.length
-    ? await expandPromptTerms(config.value.stopWords)
-    : [];
 }
 
 function showNotice(message: string) {
@@ -238,25 +179,26 @@ function onWordKeydown(event: KeyboardEvent, term: string) {
   }
 }
 
-function returnToGrid() {
-  library.applyQuery();
-}
-
-async function saveSettings(next: WordCloudConfig) {
-  config.value = next;
-  saveWordCloudConfig(next);
-  settingsOpen.value = false;
-  await refreshStopTerms();
-  await nextTick();
-  observeContainer();
-  measure();
-  renderCloud();
-}
+watch(
+  () => props.words,
+  async () => {
+    await nextTick();
+    observeContainer();
+    measure();
+    renderCloud();
+  },
+);
 
 watch(
-  filteredWords,
-  () => {
-    if (!loading.value) scheduleRender();
+  () => props.loading,
+  (loading) => {
+    if (!loading) {
+      void nextTick().then(() => {
+        observeContainer();
+        measure();
+        renderCloud();
+      });
+    }
   },
 );
 
@@ -267,7 +209,7 @@ onMounted(async () => {
     scheduleRender();
   });
   observeContainer();
-  await loadData();
+  renderCloud();
 });
 
 onBeforeUnmount(() => {
@@ -278,40 +220,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="wordcloud-view">
-    <div class="library-head">
-      <div class="library-title-group">
-        <h1 class="library-title">提示词词云</h1>
-        <span class="library-count">{{ summary }}</span>
-      </div>
-      <div class="wordcloud-actions">
-        <button class="button ghost" type="button" @click="returnToGrid">
-          返回图片
-        </button>
-        <button class="button ghost" type="button" :disabled="loading" @click="loadData">
-          重新统计
-        </button>
-        <button
-          class="button ghost"
-          type="button"
-          title="词云显示数量、最小出现次数和常见词选项"
-          @click="settingsOpen = true"
-        >
-          词云选项
-        </button>
-      </div>
-    </div>
-
-    <div v-if="loading" class="grid-empty">
-      <p class="muted">正在统计提示词…</p>
-    </div>
+  <section class="wordcloud-panel">
+    <div v-if="loading" class="stats-empty">正在统计提示词…</div>
     <div v-else-if="error" class="library-error">
       <span>{{ error }}</span>
     </div>
-    <div v-else-if="filteredWords.length === 0" class="grid-empty">
-      <div class="empty-mark" />
-      <h2>没有可展示的提示词</h2>
-      <p>请检查索引状态，或在词云选项中降低最小出现次数。</p>
+    <div v-else-if="words.length === 0" class="stats-empty">
+      没有达到当前最小出现次数的提示词。
     </div>
     <template v-else>
       <div ref="container" class="wordcloud-canvas">
@@ -376,13 +291,5 @@ onBeforeUnmount(() => {
     </template>
 
     <p v-if="notice" class="prompt-notice wordcloud-notice">{{ notice }}</p>
-
-    <ModalTransition :show="settingsOpen">
-      <WordCloudSettings
-        :config="config"
-        @save="saveSettings"
-        @cancel="settingsOpen = false"
-      />
-    </ModalTransition>
   </section>
 </template>

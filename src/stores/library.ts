@@ -36,7 +36,7 @@ export type RatingMode = "min" | "exact";
 export type LibraryViewMode =
   | "grid"
   | "groups"
-  | "wordcloud"
+  | "promptAnalysis"
   | "duplicates"
   | "stats";
 
@@ -593,7 +593,7 @@ export const useLibraryStore = defineStore("library", () => {
     query.value = value;
     activeSavedQueryId.value = null;
     searchPending.value = false;
-    if (viewMode.value === "wordcloud") {
+    if (viewMode.value === "promptAnalysis") {
       cancelQueryTimer();
       persistWorkspaceState();
       return;
@@ -904,7 +904,7 @@ export const useLibraryStore = defineStore("library", () => {
     favoriteOnly.value = false;
     albumId.value = null;
     activeSavedQueryId.value = null;
-    if (navigate || viewMode.value !== "wordcloud") {
+    if (navigate || viewMode.value !== "promptAnalysis") {
       viewMode.value = "grid";
     }
     void reset();
@@ -937,10 +937,10 @@ export const useLibraryStore = defineStore("library", () => {
     useCompareStore().clear();
   }
 
-  function showWordCloud() {
+  function showPromptAnalysis() {
     cancelQueryTimer();
     searchPending.value = false;
-    viewMode.value = "wordcloud";
+    viewMode.value = "promptAnalysis";
     activeIndex.value = null;
     directItem.value = null;
     contextMenu.value = null;
@@ -1386,7 +1386,7 @@ export const useLibraryStore = defineStore("library", () => {
     clearSearch,
     showAll,
     showGroups,
-    showWordCloud,
+    showPromptAnalysis,
     showDuplicates,
     showStats,
     openGroup,

@@ -114,7 +114,7 @@ pub fn run() {
             organize::update_saved_query,
             organize::delete_saved_query,
             stats::get_stats_overview,
-            stats::get_prompt_term_insights,
+            stats::get_prompt_term_analysis,
         ])
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();

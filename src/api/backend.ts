@@ -390,6 +390,11 @@ export interface PromptTermInsight {
   bayesianRating: number | null;
 }
 
+export interface PromptTermAnalysisResult {
+  items: PromptTermInsight[];
+  hiddenCount: number;
+}
+
 export interface ImageAsset {
   kind: string;
   text: string | null;
@@ -666,14 +671,18 @@ export const getCompareDiff = (aId: number, bId: number) =>
 export const getStatsOverview = () =>
   invoke<StatsOverview>("get_stats_overview");
 
-export const getPromptTermInsights = (options: {
+export const getPromptTermAnalysis = (options: {
   limit?: number;
   minCount?: number;
+  stopWords?: string[];
+  includeRatings?: boolean;
   priorWeight?: number;
 } = {}) =>
-  invoke<PromptTermInsight[]>("get_prompt_term_insights", {
+  invoke<PromptTermAnalysisResult>("get_prompt_term_analysis", {
     limit: options.limit,
     minCount: options.minCount,
+    stopWords: options.stopWords,
+    includeRatings: options.includeRatings,
     priorWeight: options.priorWeight,
   });
 

@@ -12,22 +12,9 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (event: "min-count-change", value: number): void;
-  (event: "limit-change", value: number): void;
   (event: "sort-change", value: "count" | "average" | "bayesian"): void;
   (event: "select", term: string): void;
 }>();
-
-function updateMinCount(event: Event) {
-  const value = Number((event.target as HTMLInputElement).value);
-  if (Number.isFinite(value)) {
-    emit("min-count-change", Math.max(1, Math.round(value)));
-  }
-}
-
-function updateLimit(event: Event) {
-  emit("limit-change", Number((event.target as HTMLSelectElement).value));
-}
 
 function updateSort(event: Event) {
   emit(
@@ -44,37 +31,14 @@ function updateSort(event: Event) {
   <section class="stats-card stats-insights-card">
     <header class="stats-card-head">
       <div>
-        <h2>提示词洞察</h2>
-        <p>按正面提示词统计，贝叶斯平均用于降低小样本影响</p>
+        <h2>评分洞察</h2>
+        <p>
+          按正面提示词统计 · 至少 {{ minCount }} 张 · 最多 {{ limit }} 个词
+        </p>
       </div>
     </header>
 
     <div class="stats-insights-controls">
-      <label class="stats-control">
-        <span>最小出现次数</span>
-        <input
-          :value="minCount"
-          class="filter-input stats-control-input"
-          type="number"
-          min="1"
-          max="10000"
-          step="1"
-          @change="updateMinCount"
-        />
-      </label>
-      <label class="stats-control">
-        <span>显示数量</span>
-        <select
-          :value="limit"
-          class="filter-select"
-          @change="updateLimit"
-        >
-          <option :value="50">50</option>
-          <option :value="100">100</option>
-          <option :value="200">200</option>
-          <option :value="300">300</option>
-        </select>
-      </label>
       <label class="stats-control">
         <span>排序</span>
         <select :value="sort" class="filter-select" @change="updateSort">
