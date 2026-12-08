@@ -5627,6 +5627,14 @@ button.stats-heatmap-cell:hover:not(:disabled) {
   background: var(--bg-hover);
 }
 
+.stats-insight-row.included .stats-term {
+  color: var(--accent);
+}
+
+.stats-insight-row.excluded .stats-term {
+  color: var(--danger);
+}
+
 .stats-insight-row:focus-visible {
   outline: 1px solid var(--accent);
 }

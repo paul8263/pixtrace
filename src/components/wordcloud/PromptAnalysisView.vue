@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   getPromptTermAnalysis,
   type PromptTermInsight,
@@ -24,6 +24,8 @@ const config = ref<WordCloudConfig>(loadWordCloudConfig());
 const activeTab = ref<"cloud" | "insights">("cloud");
 const settingsOpen = ref(false);
 const sort = ref<"count" | "average" | "bayesian">("bayesian");
+const notice = ref<string | null>(null);
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const cloudWords = ref<WordFrequency[]>([]);
 const cloudLoading = ref(true);
@@ -132,6 +134,30 @@ function returnToGrid() {
   library.applyQuery();
 }
 
+function showNotice(message: string) {
+  notice.value = message;
+  window.clearTimeout(noticeTimer ?? undefined);
+  noticeTimer = window.setTimeout(() => {
+    notice.value = null;
+  }, 1800);
+}
+
+function pickInsight(
+  term: string,
+  event: MouseEvent | KeyboardEvent,
+) {
+  event.preventDefault();
+  const exclude = event.ctrlKey || event.metaKey;
+  const action = library.addSearchTerm(term, exclude);
+  if (action === "exists") {
+    showNotice(exclude ? `已在排除词中：${term}` : `已在搜索中：${term}`);
+  } else if (action === "replaced") {
+    showNotice(exclude ? `已改为排除：${term}` : `已改为包含：${term}`);
+  } else if (action === "added") {
+    showNotice(exclude ? `已排除：${term}` : `已加入搜索：${term}`);
+  }
+}
+
 watch(
   () => workspace.workspace?.root,
   () => {
@@ -140,6 +166,9 @@ watch(
 );
 
 onMounted(loadAll);
+onBeforeUnmount(() => {
+  window.clearTimeout(noticeTimer ?? undefined);
+});
 </script>
 
 <template>
@@ -209,9 +238,11 @@ onMounted(loadAll);
         :limit="config.limit"
         :sort="sort"
         @sort-change="sort = $event"
-        @select="library.applyStatsFilter({ term: $event })"
+        @select="pickInsight"
       />
     </div>
+
+    <p v-if="notice" class="prompt-notice wordcloud-notice">{{ notice }}</p>
 
     <ModalTransition :show="settingsOpen">
       <WordCloudSettings

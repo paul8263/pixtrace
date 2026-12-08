@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { formatCount, formatRating } from "@/utils/statsFormat";
 import type { PromptTermInsight } from "@/api/backend";
+import { useLibraryStore } from "@/stores/library";
+import { queryTermState } from "@/utils/searchQuery";
 
 defineProps<{
   items: PromptTermInsight[];
@@ -11,9 +13,11 @@ defineProps<{
   sort: "count" | "average" | "bayesian";
 }>();
 
+const library = useLibraryStore();
+
 const emit = defineEmits<{
   (event: "sort-change", value: "count" | "average" | "bayesian"): void;
-  (event: "select", term: string): void;
+  (event: "select", term: string, payload: MouseEvent | KeyboardEvent): void;
 }>();
 
 function updateSort(event: Event) {
@@ -72,10 +76,14 @@ function updateSort(event: Event) {
             v-for="item in items"
             :key="item.term"
             class="stats-insight-row"
+            :class="{
+              included: queryTermState(library.query, item.term) === 'positive',
+              excluded: queryTermState(library.query, item.term) === 'negative',
+            }"
             tabindex="0"
-            :title="`点击搜索：${item.term}`"
-            @click="emit('select', item.term)"
-            @keydown.enter="emit('select', item.term)"
+            :title="`点击加入搜索，Ctrl+点击排除：${item.term}`"
+            @click="emit('select', item.term, $event)"
+            @keydown.enter="emit('select', item.term, $event)"
           >
             <td class="stats-term" :title="item.term">{{ item.term }}</td>
             <td class="stats-number">{{ formatCount(item.count) }}</td>
@@ -91,7 +99,7 @@ function updateSort(event: Event) {
 
     <p class="stats-insight-note">
       贝叶斯平均以全局平均分为先验，降低“只出现一两次”的提示词排到前列的概率。
-      点击词条会加入搜索并返回图片网格。
+      点击词条会加入搜索 chip，可继续添加多个词；点击“查看图片”执行搜索并返回网格。
     </p>
   </section>
 </template>
