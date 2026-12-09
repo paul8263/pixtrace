@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from "vue";
-import { exportMetadata, pickSaveFile } from "@/api/backend";
+import { exportMetadataTarget, pickSaveFile } from "@/api/backend";
 import CompareOverlay from "@/components/compare/CompareOverlay.vue";
 import DetailOverlay from "@/components/detail/DetailOverlay.vue";
 import PromptGroupContext from "@/components/groups/PromptGroupContext.vue";
@@ -137,11 +137,12 @@ function similarFromMenu() {
 
 async function exportResultList() {
   if (listExporting.value) return;
-  const ids = await library.currentResultIds();
-  if (ids.length === 0) {
+  if (library.total === 0) {
     listExportNotice.value = "当前结果为空，没有可导出的元数据。";
     return;
   }
+  const target = library.currentBatchTarget();
+  const expected = library.total;
   const path = await pickSaveFile(
     `pixtrace-results-${new Date().toISOString().slice(0, 10)}.json`,
     [
@@ -154,8 +155,8 @@ async function exportResultList() {
   listExporting.value = true;
   listExportNotice.value = null;
   try {
-    const file = await exportMetadata(ids, path, format);
-    listExportNotice.value = `已导出 ${ids.length.toLocaleString()} 条元数据：${file}`;
+    const file = await exportMetadataTarget(target, path, format);
+    listExportNotice.value = `已导出 ${expected.toLocaleString()} 条元数据：${file}`;
   } catch (cause) {
     listExportNotice.value = `导出清单失败：${String(cause)}`;
   } finally {

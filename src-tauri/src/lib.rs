@@ -69,6 +69,7 @@ pub fn run() {
             export::export_images,
             export::export_images_target,
             export::export_metadata,
+            export::export_metadata_target,
             export::cancel_export,
             image_actions::copy_text,
             image_actions::copy_image,

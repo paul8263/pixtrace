@@ -42,6 +42,7 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
             .filter(|normalized| !normalized.is_empty())
             .map(|normalized| crate::prompt::prompt_hash(&normalized));
         let loras = extracted.loras_text();
+        let has_workflow = i64::from(item.workflow_json.is_some());
 
         tx.execute(
             "UPDATE image SET
@@ -49,7 +50,7 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
                positive_prompt = ?6, negative_prompt = ?7, prompt_hash = ?8,
                search_positive = ?9, search_negative = ?10, model_name = ?11,
                loras = ?12, sampler = ?13, steps = ?14, cfg = ?15, seed = ?16,
-               indexed_at = ?17, metadata_source = ?18
+               indexed_at = ?17, metadata_source = ?18, has_workflow = ?19
              WHERE id = ?1",
             params![
                 item.id,
@@ -70,6 +71,7 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
                 extracted.seed,
                 item.indexed_at,
                 item.metadata_source,
+                has_workflow,
             ],
         )?;
 

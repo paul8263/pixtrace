@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档版本 | v0.3（已完成项已勾选） |
-| 日期 | 2026-12-08 |
+| 日期 | 2026-12-09 |
 | 基线版本 | 0.1.0 |
 | 依据 | `README.md`、`docs/PROJECT_PLAN.md`、当前代码实现 |
 | 范围 | 后续功能规划、性能优化、工程质量与分发 |
@@ -158,7 +158,7 @@ match format {
 
 - [x] 评级快照防抖落盘（5.4）
 - [x] 搜索 SQL 改为 JOIN、缓存 total（5.1）
-- [ ] keyset 分页（5.1）
+- [x] keyset 分页（5.1，路径 / 最新 / 评级；相关度保留 offset 兜底）
 - [x] 缩略图 RGB 编码与命中 mtime 采样（5.2）
 - [x] 缩略图有界线程池、single-flight 与 LRU 清理策略（5.2）
 - [x] 同步命令迁移到 `spawn_blocking`（5.5）
@@ -354,11 +354,20 @@ match format {
 | 优化项 | 证据 | 做法 | 收益 | 状态 |
 | --- | --- | --- | --- | --- |
 | 评级子查询改 JOIN | `query.rs:229`、`query.rs:213` | `LEFT JOIN image_rating`，排序与筛选共用 | 减少每行一次子查询 | ✅ |
-| `has_workflow` 每行 EXISTS | `query.rs:147` | `image` 表增加布尔列，索引时维护 | 去掉相关子查询 | ◐ |
+| `has_workflow` 每行 EXISTS | `query.rs:147` | `image` 表增加布尔列，索引时维护 | 去掉相关子查询 | ✅ |
 | 分页重复 COUNT + OFFSET | `query.rs:205` | 缓存 total；深页改 keyset 分页 | 深页不再随 offset 变慢 | ◐ |
-| 全选加载全部 ID | `query.rs:184` | 批量操作按查询条件下推服务端 | 避免前端持有十万级 ID | — |
-| 筛选选项全表扫描 | `query.rs:256` | `index:changed` 后缓存或维护计数表 | 打开筛选器不再全表聚合 | — |
-| FTS 权重与存储 | `query.rs:217`、`db.rs` schema | positive 高权重、negative 低权重；评估 contentless FTS | 检索更符合直觉，索引更小 | — |
+| 全选加载全部 ID | `query.rs:184` | 批量操作按查询条件下推服务端 | 避免前端持有十万级 ID | ✅ |
+| 筛选选项全表扫描 | `query.rs:256` | `index:changed` 后缓存或维护计数表 | 打开筛选器不再全表聚合 | ✅ |
+| FTS 权重与存储 | `query.rs:217`、`db.rs` schema | positive 高权重、negative 低权重；评估 contentless FTS | 检索更符合直觉，索引更小 | ◐ |
+
+**实现说明**
+
+- `image.has_workflow` 已作为布尔列维护，`has:workflow` 查询不再 join `image_asset`；schema 升级到 v7，并增加对应索引。
+- keyset 分页已覆盖路径、最新和评级排序；相关度排序仍保留 offset，因为 BM25 排序本身需要计算全部匹配行，收益有限。
+- 前端虚拟网格增加页码 cursor 缓存：顺序翻页走 keyset，直接跳页时用 offset 兜底，加载后继续使用 cursor。
+- 筛选选项和统计总览使用只读连接池与 revision 缓存；索引或评级变化后自动失效。
+- 导出清单改为服务端 `BatchTarget` 解析；联系表在 2–24 张范围内才解析 ID，避免全选时拉取全量 ID。
+- FTS 已使用列权重：正面 5、负面 1、模型 2、LoRA 2；contentless FTS 仍作为独立评估项，未贸然切换存储格式。
 
 ### ◐ 5.2 缩略图与图片协议
 

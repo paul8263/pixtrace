@@ -214,6 +214,13 @@ export interface ImagePage {
   items: ImageSummary[];
   total: number;
   warnings: string[];
+  nextCursor?: SearchCursor | null;
+}
+
+export interface SearchCursor {
+  relPath: string;
+  mtimeNs: number;
+  stars: number;
 }
 
 export type SortKey = "relevance" | "mtime" | "path" | "rating";
@@ -248,6 +255,7 @@ export interface SearchParams {
   sort?: SortKey;
   offset?: number;
   limit?: number;
+  cursor?: SearchCursor | null;
 }
 
 export interface FilterOptions {
@@ -726,6 +734,12 @@ export const exportMetadata = (
   outputPath: string,
   format: "json" | "csv",
 ) => invoke<string>("export_metadata", { ids, outputPath, format });
+
+export const exportMetadataTarget = (
+  target: BatchTarget,
+  outputPath: string,
+  format: "json" | "csv",
+) => invoke<string>("export_metadata_target", { target, outputPath, format });
 
 export const copyText = (text: string) => invoke<void>("copy_text", { text });
 

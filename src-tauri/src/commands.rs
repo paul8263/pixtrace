@@ -572,6 +572,7 @@ fn search_images_impl(
             items: Vec::new(),
             total: 0,
             warnings: Vec::new(),
+            next_cursor: None,
         }),
         Err(error) => Err(error.to_string()),
     }

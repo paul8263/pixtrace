@@ -80,6 +80,10 @@ function openRenameDialog() {
 }
 
 async function makeContactSheet() {
+  if (selection.count < 2 || selection.count > 24) {
+    library.setActionNotice("联系表需要选择 2–24 张图片。");
+    return;
+  }
   const ids = await library.resolveSelectedIds();
   if (ids.length < 2 || ids.length > 24) {
     library.setActionNotice("联系表需要选择 2–24 张图片。");

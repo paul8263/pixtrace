@@ -90,6 +90,19 @@ pub struct SearchParams {
     pub offset: u32,
     #[serde(default = "default_limit")]
     pub limit: u32,
+    #[serde(default)]
+    pub cursor: Option<SearchCursor>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchCursor {
+    #[serde(default)]
+    pub rel_path: String,
+    #[serde(default)]
+    pub mtime_ns: i64,
+    #[serde(default)]
+    pub stars: i64,
 }
 
 impl Default for SearchParams {
@@ -124,6 +137,7 @@ impl Default for SearchParams {
             sort: Sort::Relevance,
             offset: 0,
             limit: 200,
+            cursor: None,
         }
     }
 }
@@ -157,6 +171,8 @@ pub struct SearchResult {
     pub items: Vec<ImageRow>,
     pub total: u64,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<SearchCursor>,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -203,7 +219,6 @@ fn build_query_parts(params: &SearchParams, include_stars: bool) -> (QueryParts,
         || !filters.ratings.is_empty()
         || filters.unrated
         || params.sort == Sort::Rating;
-    let need_asset = !filters.has_workflow.is_empty();
 
     let mut from = String::from("FROM image i");
     if has_fts {
@@ -211,9 +226,6 @@ fn build_query_parts(params: &SearchParams, include_stars: bool) -> (QueryParts,
     }
     if need_rating {
         from.push_str(" LEFT JOIN image_rating r ON r.rel_path = i.rel_path");
-    }
-    if need_asset {
-        from.push_str(" LEFT JOIN image_asset a ON a.image_id = i.id");
     }
 
     let mut values: Vec<Value> = Vec::new();
@@ -267,8 +279,8 @@ fn build_query_parts(params: &SearchParams, include_stars: bool) -> (QueryParts,
     }
     for filter in &filters.has_workflow {
         clauses.push(bool_clause(
-            "a.workflow_json IS NOT NULL",
-            "a.workflow_json IS NULL",
+            "i.has_workflow = 1",
+            "i.has_workflow = 0",
             filter,
         ));
     }
@@ -690,7 +702,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
             need_rating,
             from,
             where_sql,
-            mut values,
+            values,
         },
         warnings,
     ) = build_query_parts(params, true);
@@ -703,31 +715,53 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
         0
     };
 
+    if params.cursor.is_some() && params.sort == Sort::Relevance {
+        return Err(anyhow::anyhow!("相关度排序暂不支持游标分页"));
+    }
+
     let order_sql = match params.sort {
-        Sort::Mtime => "i.mtime_ns DESC, i.rel_path ASC",
-        Sort::Path => "i.rel_path ASC",
-        Sort::Rating => "r.stars DESC, i.mtime_ns DESC, i.rel_path ASC",
-        Sort::Relevance if has_fts => "bm25(image_fts) ASC, i.rel_path ASC",
-        Sort::Relevance => "i.rel_path ASC",
+        Sort::Mtime => "i.mtime_ns DESC, i.rel_path ASC, i.id ASC",
+        Sort::Path => "i.rel_path ASC, i.id ASC",
+        Sort::Rating => "COALESCE(r.stars, -1) DESC, i.mtime_ns DESC, i.rel_path ASC, i.id ASC",
+        Sort::Relevance if has_fts => {
+            "bm25(image_fts, 5.0, 1.0, 2.0, 2.0) ASC, i.rel_path ASC, i.id ASC"
+        }
+        Sort::Relevance => "i.rel_path ASC, i.id ASC",
     };
 
     let stars_expr = if need_rating { "r.stars" } else { "NULL" };
-    let limit_placeholder = bind(
-        &mut values,
-        Value::Integer(i64::from(params.limit.clamp(1, 500))),
-    );
-    let offset_placeholder = bind(&mut values, Value::Integer(i64::from(params.offset)));
-    let page_sql = format!(
-        "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
-                i.parse_status, i.model_name,
-                {stars_expr} AS stars,
-                i.seed
-         {from} WHERE {where_sql}
-         ORDER BY {order_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}"
-    );
+    let mut page_values = values.clone();
+    let mut page_where = where_sql.clone();
+    if let Some(cursor) = &params.cursor {
+        let clause = cursor_clause(params.sort, cursor, &mut page_values)
+            .ok_or_else(|| anyhow::anyhow!("该排序不支持游标分页"))?;
+        page_where = format!("{where_sql} AND {clause}");
+    }
+    let limit = params.limit.clamp(1, 500);
+    let limit_placeholder = bind(&mut page_values, Value::Integer(i64::from(limit)));
+    let page_sql = if params.cursor.is_some() {
+        format!(
+            "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
+                    i.parse_status, i.model_name,
+                    {stars_expr} AS stars,
+                    i.seed
+             {from} WHERE {page_where}
+             ORDER BY {order_sql} LIMIT {limit_placeholder}"
+        )
+    } else {
+        let offset_placeholder = bind(&mut page_values, Value::Integer(i64::from(params.offset)));
+        format!(
+            "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
+                    i.parse_status, i.model_name,
+                    {stars_expr} AS stars,
+                    i.seed
+             {from} WHERE {page_where}
+             ORDER BY {order_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}"
+        )
+    };
 
     let mut statement = conn.prepare_cached(&page_sql)?;
-    let rows = statement.query_map(params_from_iter(values.iter()), |row| {
+    let rows = statement.query_map(params_from_iter(page_values.iter()), |row| {
         Ok(ImageRow {
             id: row.get(0)?,
             rel_path: row.get(1)?,
@@ -742,12 +776,53 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
         })
     })?;
     let items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let next_cursor = if items.len() == limit as usize {
+        items.last().map(|item| SearchCursor {
+            rel_path: item.rel_path.clone(),
+            mtime_ns: item.mtime_ns,
+            stars: item.stars.unwrap_or(-1),
+        })
+    } else {
+        None
+    };
 
     Ok(SearchResult {
         items,
         total: total.max(0) as u64,
         warnings,
+        next_cursor,
     })
+}
+
+fn cursor_clause(sort: Sort, cursor: &SearchCursor, values: &mut Vec<Value>) -> Option<String> {
+    match sort {
+        Sort::Path => Some(format!(
+            "i.rel_path > {}",
+            bind(values, Value::Text(cursor.rel_path.clone()))
+        )),
+        Sort::Mtime => {
+            let mtime_left = bind(values, Value::Integer(cursor.mtime_ns));
+            let mtime_equal = bind(values, Value::Integer(cursor.mtime_ns));
+            let path = bind(values, Value::Text(cursor.rel_path.clone()));
+            Some(format!(
+                "(i.mtime_ns < {mtime_left} OR (i.mtime_ns = {mtime_equal} AND i.rel_path > {path}))"
+            ))
+        }
+        Sort::Rating => {
+            let stars_less = bind(values, Value::Integer(cursor.stars));
+            let stars_equal = bind(values, Value::Integer(cursor.stars));
+            let mtime_less = bind(values, Value::Integer(cursor.mtime_ns));
+            let mtime_equal = bind(values, Value::Integer(cursor.mtime_ns));
+            let path = bind(values, Value::Text(cursor.rel_path.clone()));
+            Some(format!(
+                "(COALESCE(r.stars, -1) < {stars_less}
+                  OR (COALESCE(r.stars, -1) = {stars_equal}
+                    AND (i.mtime_ns < {mtime_less}
+                      OR (i.mtime_ns = {mtime_equal} AND i.rel_path > {path}))))"
+            ))
+        }
+        Sort::Relevance => None,
+    }
 }
 
 pub fn filter_options(conn: &Connection) -> Result<FilterOptions> {

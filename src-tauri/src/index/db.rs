@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -165,6 +165,20 @@ CREATE INDEX IF NOT EXISTS idx_fingerprint_dhash
   ON image_fingerprint(dhash);
 "#;
 
+const SCHEMA_V7: &str = r#"
+UPDATE image
+SET has_workflow = CASE WHEN EXISTS (
+  SELECT 1 FROM image_asset a
+  WHERE a.image_id = image.id AND a.workflow_json IS NOT NULL
+) THEN 1 ELSE 0 END;
+
+CREATE INDEX IF NOT EXISTS idx_image_has_workflow
+  ON image(has_workflow) WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_image_mtime_path
+  ON image(mtime_ns DESC, rel_path ASC) WHERE deleted_at IS NULL;
+"#;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("打开数据库失败: {}", path.display()))?;
@@ -239,6 +253,19 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         }
         if version < 6 {
             conn.execute_batch(SCHEMA_V6)?;
+        }
+        if version < 7 {
+            let has_workflow_column: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('image') WHERE name = 'has_workflow'",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_workflow_column == 0 {
+                conn.execute_batch(
+                    "ALTER TABLE image ADD COLUMN has_workflow INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            conn.execute_batch(SCHEMA_V7)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

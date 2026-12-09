@@ -16,6 +16,7 @@ import {
   type BatchTarget,
   type SavedQueryInfo,
   type SearchParams,
+  type SearchCursor,
   type SortKey,
   type TagMode,
 } from "@/api/backend";
@@ -67,6 +68,7 @@ const emptyFilterOptions = (): FilterOptions => ({
 export const useLibraryStore = defineStore("library", () => {
   // 页面数组只做浅层响应式：图片对象数量大，深代理的内存/GC 成本很高。
   const pages = shallowReactive(new Map<number, ImageSummary[]>());
+  const pageCursors = new Map<number, SearchCursor>();
   const imageLocations = new Map<number, { pageIndex: number; index: number }>();
   const loadingPages = new Set<string>();
   const total = ref(0);
@@ -338,6 +340,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   function clearPages() {
     pages.clear();
+    pageCursors.clear();
     imageLocations.clear();
   }
 
@@ -392,14 +395,25 @@ export const useLibraryStore = defineStore("library", () => {
     if (pages.has(pageIndex) || loadingPages.has(key)) return;
     loadingPages.add(key);
     try {
-      const page = await searchImages(
-        currentParams(pageIndex * PAGE_SIZE, PAGE_SIZE),
-      );
+      const cursor =
+        pageIndex > 0 && sort.value !== "relevance"
+          ? pageCursors.get(pageIndex)
+          : undefined;
+      const params = currentParams(pageIndex * PAGE_SIZE, PAGE_SIZE);
+      if (cursor) {
+        params.offset = 0;
+        params.cursor = cursor;
+        params.countTotal = false;
+      }
+      const page = await searchImages(params);
       if (current !== generation.value) return;
       pages.set(pageIndex, page.items);
       page.items.forEach((item, index) => {
         imageLocations.set(item.id, { pageIndex, index });
       });
+      if (sort.value !== "relevance" && page.nextCursor) {
+        pageCursors.set(pageIndex + 1, page.nextCursor);
+      }
       if (pageIndex === 0) {
         searchWarnings.value = page.warnings;
         total.value = page.total;
@@ -1065,10 +1079,6 @@ export const useLibraryStore = defineStore("library", () => {
     return { mode: "ids", ids: [...selection.selectedIds] };
   }
 
-  async function currentResultIds(): Promise<number[]> {
-    return listImageIds(currentParams());
-  }
-
   async function resolveSelectedImages(): Promise<ImageSummary[]> {
     if (!selection.canCompare) return [];
     if (selection.selectAllActive) {
@@ -1387,7 +1397,6 @@ export const useLibraryStore = defineStore("library", () => {
     requestDeleteSelection,
     resolveSelectedIds,
     currentBatchTarget,
-    currentResultIds,
     cancelDelete,
     clearDeleteNotice,
     confirmDelete,

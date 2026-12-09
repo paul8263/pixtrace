@@ -250,6 +250,31 @@ pub async fn export_metadata(
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+pub async fn export_metadata_target(
+    app: AppHandle,
+    target: BatchTarget,
+    output_path: String,
+    format: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ids = {
+            let state = app.state::<AppState>();
+            let workspace = state
+                .workspace
+                .lock()
+                .map_err(|_| "工作区状态锁已损坏".to_string())?;
+            let Some(workspace) = workspace.as_ref() else {
+                return Err("尚未打开工作目录".to_string());
+            };
+            batch::resolve_target_ids(&workspace.db, &target).map_err(|error| error.to_string())?
+        };
+        export_metadata_impl(&app, ids, PathBuf::from(output_path), &format)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn export_images_impl(
     app: &AppHandle,
     ids: Vec<i64>,

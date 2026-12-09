@@ -694,3 +694,60 @@ fn can_skip_total_count_for_followup_pages() {
     assert_eq!(result.total, 0);
     assert_eq!(result.items.len(), 1);
 }
+
+#[test]
+fn keyset_pagination_is_stable_for_supported_sorts() {
+    let (_dir, conn) = setup();
+    conn.execute_batch(
+        "INSERT INTO image_rating(rel_path, stars, updated_at) VALUES
+           ('a-red.png', 5, 1),
+           ('b-blue.png', 3, 1);",
+    )
+    .unwrap();
+
+    let cases = [
+        (Sort::Path, vec!["a-red.png", "b-blue.png", "c-cn.png"]),
+        (Sort::Mtime, vec!["b-blue.png", "c-cn.png", "a-red.png"]),
+        (Sort::Rating, vec!["a-red.png", "b-blue.png", "c-cn.png"]),
+    ];
+    for (sort, expected) in cases {
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let result = query::search(
+                &conn,
+                &SearchParams {
+                    sort,
+                    count_total: false,
+                    limit: 1,
+                    cursor,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            if result.items.is_empty() {
+                break;
+            }
+            seen.extend(result.items.into_iter().map(|item| item.rel_path));
+            cursor = result.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, expected, "sort={sort:?}");
+        let unique: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(unique.len(), seen.len());
+    }
+
+    let relevance_error = query::search(
+        &conn,
+        &SearchParams {
+            query: "masterpiece".to_string(),
+            sort: Sort::Relevance,
+            cursor: Some(query::SearchCursor::default()),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(relevance_error.to_string().contains("游标"));
+}
