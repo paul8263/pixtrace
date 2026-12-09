@@ -131,6 +131,7 @@ pub struct AppState {
     pub fingerprint: fingerprint::FingerprintService,
     pub stats: stats::StatsService,
     pub wordcloud: wordcloud::WordCloudService,
+    pub thumbs: Arc<thumbs::ThumbnailService>,
     pub watcher: WorkspaceWatcher,
     pub rescan_lock: Mutex<()>,
 }
@@ -152,6 +153,7 @@ impl AppState {
             fingerprint: fingerprint::FingerprintService::default(),
             stats: stats::StatsService::default(),
             wordcloud: wordcloud::WordCloudService::new(),
+            thumbs: Arc::new(thumbs::ThumbnailService::new()),
             watcher: WorkspaceWatcher::new(),
             rescan_lock: Mutex::new(()),
         }
@@ -404,6 +406,25 @@ pub fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String>
             ..CacheStats::default()
         });
     };
+    cache_stats_for(&state, workspace, limit)
+}
+
+fn cache_stats_for(
+    state: &AppState,
+    workspace: &Workspace,
+    limit: u64,
+) -> Result<CacheStats, String> {
+    let db_bytes = std::fs::metadata(&workspace.db_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if let Some((thumb_count, thumb_bytes)) = state.thumbs.stats() {
+        return Ok(CacheStats {
+            thumb_count,
+            thumb_bytes,
+            db_bytes,
+            limit_bytes: limit,
+        });
+    }
     thumbs::cache_stats(&workspace.root, &workspace.db_path, limit)
         .map_err(|error| error.to_string())
 }
@@ -427,13 +448,16 @@ pub fn clear_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
         });
     };
     thumbs::clear_cache(&workspace.root).map_err(|error| error.to_string())?;
+    state.thumbs.clear();
     crate::diff::clear_cache(&workspace.root).map_err(|error| error.to_string())?;
-    thumbs::cache_stats(&workspace.root, &workspace.db_path, limit)
-        .map_err(|error| error.to_string())
+    cache_stats_for(&state, workspace, limit)
 }
 
 #[tauri::command]
-pub fn set_cache_limit(state: State<'_, AppState>, limit_mb: u64) -> Result<CacheStats, String> {
+pub async fn set_cache_limit(
+    state: State<'_, AppState>,
+    limit_mb: u64,
+) -> Result<CacheStats, String> {
     let limit_mb = limit_mb.clamp(64, 102_400);
     {
         let mut settings = state
@@ -444,6 +468,25 @@ pub fn set_cache_limit(state: State<'_, AppState>, limit_mb: u64) -> Result<Cach
         settings::save(&state.paths.settings_file, &settings).map_err(|error| error.to_string())?;
     }
     let limit = limit_mb.saturating_mul(1024 * 1024);
+    let has_workspace = state
+        .workspace
+        .lock()
+        .map(|workspace| workspace.is_some())
+        .unwrap_or(false);
+    if !has_workspace {
+        return Ok(CacheStats {
+            limit_bytes: limit,
+            ..CacheStats::default()
+        });
+    }
+
+    let service = state.thumbs.clone();
+    match tauri::async_runtime::spawn_blocking(move || service.evict_blocking(limit)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "thumbnail cache eviction failed"),
+        Err(error) => tracing::warn!(%error, "thumbnail cache eviction task failed"),
+    }
+
     let workspace = state
         .workspace
         .lock()
@@ -454,11 +497,7 @@ pub fn set_cache_limit(state: State<'_, AppState>, limit_mb: u64) -> Result<Cach
             ..CacheStats::default()
         });
     };
-    if let Err(error) = thumbs::enforce_limit(&workspace.root, limit) {
-        tracing::warn!(%error, "thumbnail cache eviction failed");
-    }
-    thumbs::cache_stats(&workspace.root, &workspace.db_path, limit)
-        .map_err(|error| error.to_string())
+    cache_stats_for(&state, workspace, limit)
 }
 
 #[tauri::command]
@@ -1098,6 +1137,13 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
     crate::protocol::clear_root_cache();
     state.workspace_generation.fetch_add(1, Ordering::SeqCst);
     state.fingerprint.bump_revision();
+    let thumb_limit = state
+        .settings
+        .lock()
+        .map(|settings| settings.thumb_cache_limit_mb)
+        .unwrap_or(settings::DEFAULT_THUMB_CACHE_LIMIT_MB)
+        .saturating_mul(1024 * 1024);
+    state.thumbs.reset(&root, thumb_limit);
     state.indexer.start(app.clone(), root.clone(), db_path);
     if watch_enabled {
         if let Err(error) = state.watcher.start(app.clone(), root) {

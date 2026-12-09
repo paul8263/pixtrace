@@ -49,15 +49,6 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Res
             Ok(id) => serve_image(app, id),
             Err(_) => not_found("invalid image id"),
         },
-        ["thumb", id] => match id.parse::<i64>() {
-            Ok(id) => {
-                let size = query_param(request.uri().query(), "size")
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .unwrap_or(thumbs::GRID_THUMB_SIZE);
-                serve_thumb(app, id, size)
-            }
-            Err(_) => not_found("invalid image id"),
-        },
         ["diff", key] => {
             if crate::diff::is_valid_key(key) {
                 serve_diff(app, key)
@@ -66,6 +57,107 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Res
             }
         }
         _ => not_found("not found"),
+    }
+}
+
+/// 异步入口：缩略图走 ThumbnailService 的有界池与 single-flight，
+/// 其他协议请求仍走阻塞线程池并受 protocol_limiter 限制。
+pub async fn handle_async<R: Runtime>(
+    app: AppHandle<R>,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let path = request.uri().path().trim_start_matches('/');
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if let ["thumb", id] = segments.as_slice() {
+        return match id.parse::<i64>() {
+            Ok(id) => {
+                let size = query_param(request.uri().query(), "size")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(thumbs::GRID_THUMB_SIZE);
+                serve_thumb_async(app, id, size).await
+            }
+            Err(_) => not_found("invalid image id"),
+        };
+    }
+
+    let limiter = app.state::<AppState>().protocol_limiter.clone();
+    let _permit = limiter.acquire_owned().await.ok();
+    let blocking_app = app.clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || handle(&blocking_app, &request)).await;
+    match result {
+        Ok(response) => response,
+        Err(_) => server_error(),
+    }
+}
+
+async fn serve_thumb_async<R: Runtime>(app: AppHandle<R>, id: i64, size: u32) -> Response<Vec<u8>> {
+    let lookup_app = app.clone();
+    let lookup = tauri::async_runtime::spawn_blocking(move || {
+        let state = lookup_app.state::<AppState>();
+        state.with_read(|connection, root| {
+            let row = connection.query_row(
+                "SELECT rel_path, file_size, mtime_ns FROM image
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )?;
+            Ok((root.to_path_buf(), row.0, row.1, row.2))
+        })
+    })
+    .await;
+
+    let Ok(Ok((root, rel_path, file_size, mtime_ns))) = lookup else {
+        return not_found("image not found");
+    };
+    let Some(source) = resolve_under_root(&root, &rel_path) else {
+        return forbidden("path outside workspace");
+    };
+    let (service, limit_bytes) = {
+        let state = app.state::<AppState>();
+        let limit_bytes = state
+            .settings
+            .lock()
+            .map(|settings| settings.thumb_cache_limit_mb)
+            .unwrap_or(crate::settings::DEFAULT_THUMB_CACHE_LIMIT_MB)
+            .saturating_mul(1024 * 1024);
+        (state.thumbs.clone(), limit_bytes)
+    };
+
+    let request = thumbs::ThumbRequest {
+        root,
+        source,
+        rel_path,
+        file_size,
+        mtime_ns,
+        size,
+        limit_bytes,
+    };
+    let cache_path = match service.ensure(request).await {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(%error, id, "thumbnail generation failed");
+            return internal_error("thumbnail generation failed");
+        }
+    };
+    let read_path = cache_path.clone();
+    match tauri::async_runtime::spawn_blocking(move || std::fs::read(&read_path)).await {
+        Ok(Ok(bytes)) => response(
+            StatusCode::OK,
+            "image/webp",
+            bytes,
+            "public, max-age=31536000, immutable",
+        ),
+        _ => internal_error("thumbnail missing"),
     }
 }
 
@@ -102,64 +194,6 @@ fn serve_diff<R: Runtime>(app: &AppHandle<R>, key: &str) -> Response<Vec<u8>> {
             "public, max-age=31536000, immutable",
         ),
         Err(_) => not_found("diff image missing"),
-    }
-}
-
-fn serve_thumb<R: Runtime>(app: &AppHandle<R>, id: i64, size: u32) -> Response<Vec<u8>> {
-    let state = app.state::<AppState>();
-    let Some((root, rel_path, file_size, mtime_ns)) = state
-        .with_read(|connection, root| {
-            let row = connection.query_row(
-                "SELECT rel_path, file_size, mtime_ns FROM image
-                 WHERE id = ?1 AND deleted_at IS NULL",
-                [id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
-            )?;
-            Ok((root.to_path_buf(), row.0, row.1, row.2))
-        })
-        .ok()
-    else {
-        return not_found("image not found");
-    };
-
-    let Some(source) = resolve_under_root(&root, &rel_path) else {
-        return forbidden("path outside workspace");
-    };
-    let limit_bytes = state
-        .settings
-        .lock()
-        .map(|settings| settings.thumb_cache_limit_mb)
-        .unwrap_or(crate::settings::DEFAULT_THUMB_CACHE_LIMIT_MB)
-        .saturating_mul(1024 * 1024);
-    let cache_path = match thumbs::ensure_thumb(
-        &root,
-        &source,
-        &rel_path,
-        file_size,
-        mtime_ns,
-        size,
-        limit_bytes,
-    ) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(%error, id, "thumbnail generation failed");
-            return internal_error("thumbnail generation failed");
-        }
-    };
-    match std::fs::read(&cache_path) {
-        Ok(bytes) => response(
-            StatusCode::OK,
-            "image/webp",
-            bytes,
-            "public, max-age=31536000, immutable",
-        ),
-        Err(_) => internal_error("thumbnail missing"),
     }
 }
 

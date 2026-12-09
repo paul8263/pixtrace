@@ -160,7 +160,7 @@ match format {
 - [x] 搜索 SQL 改为 JOIN、缓存 total（5.1）
 - [ ] keyset 分页（5.1）
 - [x] 缩略图 RGB 编码与命中 mtime 采样（5.2）
-- [ ] 缩略图有界线程池、single-flight 与 LRU 清理策略（5.2）
+- [x] 缩略图有界线程池、single-flight 与 LRU 清理策略（5.2）
 - [x] 同步命令迁移到 `spawn_blocking`（5.5）
 
 ---
@@ -365,10 +365,10 @@ match format {
 | 优化项 | 证据 | 做法 | 收益 | 状态 |
 | --- | --- | --- | --- | --- |
 | 缩略图编码 | `thumbs.rs:49` | `fast_image_resize`、RGB、有损 WebP/AVIF | 降低 CPU 与缓存体积 | ◐ |
-| 协议 handler 同步生成 | `thumbs.rs:49` | 有界线程池 + 同 key single-flight | 滚动时后端不堆积 | — |
-| LRU 清理成本 | `thumbs.rs:182` | 异步低频清理、DB access 表或内存 LRU | 避免全目录 stat 峰值 | — |
+| 协议 handler 同步生成 | `thumbs.rs:49` | 有界线程池 + 同 key single-flight | 滚动时后端不堆积 | ✅ |
+| LRU 清理成本 | `thumbs.rs:182` | 异步低频清理、DB access 表或内存 LRU | 避免全目录 stat 峰值 | ✅ |
 | 每次命中写 mtime | `thumbs.rs:195` | 采样更新或 DB last_access | 减少高频写 I/O | ✅ |
-| 根目录重复 canonicalize | `protocol.rs:135` | 缓存 canonical root | 每张图少一次文件系统调用 | — |
+| 根目录重复 canonicalize | `protocol.rs:135` | 缓存 canonical root | 每张图少一次文件系统调用 | ✅ |
 | 原图整文件读入 | `protocol.rs:36` | 流式响应 + 分级预览 | 降低超大图内存峰值 | — |
 
 ### — 5.3 索引与监听

@@ -117,17 +117,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("pixtrace", |context, request, responder| {
             let app = context.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                let limiter = app.state::<AppState>().protocol_limiter.clone();
-                let _permit = limiter.acquire_owned().await.ok();
-                let handle = app.clone();
-                let result = tauri::async_runtime::spawn_blocking(move || {
-                    protocol::handle(&handle, &request)
-                })
-                .await;
-                responder.respond(match result {
-                    Ok(response) => response,
-                    Err(_) => protocol::server_error(),
-                });
+                responder.respond(protocol::handle_async(app, request).await);
             });
         })
         .build(tauri::generate_context!())
