@@ -190,7 +190,7 @@ npm run release:checksums
 ```powershell
 $env:PIXTRACE_SIGN_PFX = "C:\certs\pixtrace.pfx"
 $env:PIXTRACE_SIGN_PASSWORD = "***"
-.\scripts\sign-windows.ps1 .\dist-release\PixTrace_0.3.1_x64-setup.exe
+.\scripts\sign-windows.ps1 .\dist-release\PixTrace_0.3.2_x64-setup.exe
 ```
 
 也可以使用证书指纹：

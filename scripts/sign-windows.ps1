@@ -5,11 +5,11 @@
 .EXAMPLE
 $env:PIXTRACE_SIGN_PFX = "C:\certs\pixtrace.pfx"
 $env:PIXTRACE_SIGN_PASSWORD = "***"
-.\scripts\sign-windows.ps1 -Files .\dist-release\PixTrace_0.3.1_x64-setup.exe
+.\scripts\sign-windows.ps1 -Files .\dist-release\PixTrace_0.3.2_x64-setup.exe
 
 .EXAMPLE
 $env:PIXTRACE_SIGN_THUMBPRINT = "ABCDEF..."
-.\scripts\sign-windows.ps1 -Files .\dist-release\PixTrace_0.3.1_x64_en-US.msi
+.\scripts\sign-windows.ps1 -Files .\dist-release\PixTrace_0.3.2_x64_en-US.msi
 #>
 param(
     [Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)]
