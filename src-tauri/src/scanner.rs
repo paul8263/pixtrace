@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use walkdir::{DirEntry, WalkDir};
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+const SCAN_BATCH_SIZE: usize = 1_000;
 
 const UPSERT_SQL: &str = "INSERT INTO image (rel_path, file_size, mtime_ns, format, parse_status)
      VALUES (?1, ?2, ?3, ?4, 'pending')
@@ -36,13 +37,20 @@ struct ExistingRow {
     deleted: bool,
 }
 
-pub fn scan(root: &Path, conn: &mut Connection) -> Result<ScanSummary> {
-    let tx = conn.transaction()?;
+struct NewImage {
+    rel_path: String,
+    file_size: i64,
+    mtime_ns: i64,
+    extension: String,
+}
 
+/// 全量对账。遍历阶段不持有写事务，变更按 `SCAN_BATCH_SIZE` 分批提交，
+/// 避免大目录扫描长时间阻塞评级/批量操作。
+pub fn scan(root: &Path, conn: &mut Connection) -> Result<ScanSummary> {
     let mut existing: HashMap<String, ExistingRow> = HashMap::new();
     {
         let mut statement =
-            tx.prepare("SELECT id, rel_path, file_size, mtime_ns, deleted_at FROM image")?;
+            conn.prepare("SELECT id, rel_path, file_size, mtime_ns, deleted_at FROM image")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(1)?,
@@ -62,52 +70,105 @@ pub fn scan(root: &Path, conn: &mut Connection) -> Result<ScanSummary> {
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut changed = 0u64;
-    {
-        let mut statement = tx.prepare(UPSERT_SQL)?;
+    let mut pending = Vec::with_capacity(SCAN_BATCH_SIZE);
 
-        for entry in WalkDir::new(root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| !is_skipped(entry))
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(_) => continue,
-            };
-            let Some((rel_path, file_size, mtime_ns, extension)) = entry_file_info(root, &entry)
-            else {
-                continue;
-            };
-            let unchanged = existing.get(&rel_path).is_some_and(|row| {
-                !row.deleted && row.file_size == file_size && row.mtime_ns == mtime_ns
-            });
-            if unchanged {
-                seen.insert(rel_path);
-                continue;
-            }
-            changed += 1;
-            statement.execute(params![rel_path.clone(), file_size, mtime_ns, extension])?;
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| !is_skipped(entry))
+    {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let Some((rel_path, file_size, mtime_ns, extension)) = entry_file_info(root, &entry) else {
+            continue;
+        };
+        let unchanged = existing.get(&rel_path).is_some_and(|row| {
+            !row.deleted && row.file_size == file_size && row.mtime_ns == mtime_ns
+        });
+        if unchanged {
             seen.insert(rel_path);
+            continue;
+        }
+        changed += 1;
+        seen.insert(rel_path.clone());
+        pending.push(NewImage {
+            rel_path,
+            file_size,
+            mtime_ns,
+            extension,
+        });
+        if pending.len() >= SCAN_BATCH_SIZE {
+            flush_upserts(conn, &mut pending)?;
         }
     }
+    flush_upserts(conn, &mut pending)?;
 
     let mut deleted = 0u64;
     let mut deleted_ids = HashSet::new();
     let now = now_secs();
+    let mut pending_ids = Vec::with_capacity(SCAN_BATCH_SIZE);
     for (rel_path, row) in &existing {
         if row.deleted || seen.contains(rel_path) {
             continue;
         }
-        mark_deleted(&tx, row.id, now, &mut deleted_ids, &mut deleted)?;
+        pending_ids.push(row.id);
+        if pending_ids.len() >= SCAN_BATCH_SIZE {
+            flush_deletions(conn, &mut pending_ids, now, &mut deleted_ids, &mut deleted)?;
+        }
     }
+    flush_deletions(conn, &mut pending_ids, now, &mut deleted_ids, &mut deleted)?;
 
-    tx.commit()?;
+    if changed > 0 || deleted > 0 {
+        crate::revision::bump();
+    }
 
     Ok(ScanSummary {
         image_count: count_images(conn)?,
         changed,
         deleted,
     })
+}
+
+fn flush_upserts(conn: &mut Connection, pending: &mut Vec<NewImage>) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    {
+        let mut statement = tx.prepare_cached(UPSERT_SQL)?;
+        for item in pending.drain(..) {
+            statement.execute(params![
+                item.rel_path,
+                item.file_size,
+                item.mtime_ns,
+                item.extension
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn flush_deletions(
+    conn: &mut Connection,
+    pending: &mut Vec<i64>,
+    now: i64,
+    deleted_ids: &mut HashSet<i64>,
+    deleted: &mut u64,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    {
+        for id in pending.drain(..) {
+            mark_deleted(&tx, id, now, deleted_ids, deleted)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// 只对监听器报告的路径做增量对账。
@@ -146,6 +207,9 @@ pub fn scan_paths(root: &Path, conn: &mut Connection, paths: &[PathBuf]) -> Resu
     };
 
     tx.commit()?;
+    if changed > 0 || deleted > 0 {
+        crate::revision::bump();
+    }
 
     Ok(ScanSummary {
         image_count: count_images(conn)?,

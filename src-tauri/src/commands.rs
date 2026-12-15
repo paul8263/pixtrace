@@ -616,7 +616,7 @@ pub async fn get_filter_options(app: AppHandle) -> Result<FilterOptions, String>
 
 fn get_filter_options_impl(state: State<'_, AppState>) -> Result<FilterOptions, String> {
     let result = state.with_read_opt(|connection, root| {
-        let key = stats::revision_key(connection, root)?;
+        let key = stats::revision_key(root);
         if let Some(cached) = state.stats.get_filter_options(&key) {
             return Ok(cached);
         }
@@ -999,6 +999,7 @@ fn delete_images_impl(
     }
     if deleted > 0 {
         state.fingerprint.bump_revision();
+        crate::revision::bump();
         if let Err(error) = app.emit("workspace:changed", &info) {
             tracing::warn!(%error, "workspace change event failed");
         }
@@ -1087,7 +1088,7 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
         )
         .ok();
     if stored_parser.as_deref() != Some(prompt::PARSER_VERSION) {
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE image SET parse_status = 'pending' WHERE deleted_at IS NULL",
             [],
         )?;
@@ -1096,6 +1097,9 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             rusqlite::params![prompt::PARSER_VERSION],
         )?;
+        if changed > 0 {
+            crate::revision::bump();
+        }
     }
 
     let now = now_secs();
@@ -1281,6 +1285,7 @@ fn rebuild_index_impl(app: &AppHandle) -> anyhow::Result<()> {
             [],
         )?;
         workspace.db.execute("DELETE FROM image_fts", [])?;
+        crate::revision::bump();
         (workspace.root.clone(), workspace.db_path.clone())
     };
     state.indexer.start(app.clone(), root, db_path);

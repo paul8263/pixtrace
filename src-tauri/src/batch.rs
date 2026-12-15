@@ -635,6 +635,7 @@ where
         }
         if applied > 0 {
             state.fingerprint.bump_revision();
+            crate::revision::bump();
             if let Some(action) = undo {
                 state.batch.set_undo(UndoEntry {
                     label: label.to_string(),
@@ -964,6 +965,7 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
         }
         if applied > 0 {
             state.fingerprint.bump_revision();
+            crate::revision::bump();
         }
         if needs_workspace {
             emit_workspace_changed(app, &workspace);

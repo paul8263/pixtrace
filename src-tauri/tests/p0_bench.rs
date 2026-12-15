@@ -11,13 +11,19 @@
 //! - 监听增量对账：单文件变更 vs 全量扫描。
 //! - 评级快照：相同快照跳过恢复 vs 真正恢复。
 //! - `write_batch`：预编译语句批量写入吞吐。
+//! - 数据修订号：全表聚合 vs O(1) 计数器。
+//! - 搜索 COUNT：带/不带评级 join。
+//! - 扫描写锁：扫描期间并发评级写入的延迟。
 
+use std::sync::{Arc, Barrier};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use pixtrace_lib::index::{db, writer};
 use pixtrace_lib::metadata::png;
 use pixtrace_lib::prompt::{Extracted, ParseStatus};
 use pixtrace_lib::ratings;
+use pixtrace_lib::revision;
 use pixtrace_lib::scanner;
 use rusqlite::params;
 
@@ -254,5 +260,209 @@ fn bench_write_batch() {
         ITEMS,
         elapsed,
         ITEMS as f64 / elapsed.as_secs_f64().max(f64::EPSILON)
+    );
+}
+
+#[test]
+#[ignore = "run with cargo test --release --test p0_bench -- --ignored --nocapture"]
+fn bench_revision_key_aggregates() {
+    const ROWS: i64 = 20_000;
+    const ITERATIONS: u32 = 20;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".pixtrace")).unwrap();
+    let mut conn = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    {
+        let tx = conn.transaction().unwrap();
+        let mut image = tx
+            .prepare(
+                "INSERT INTO image(id, rel_path, file_size, mtime_ns, format, parse_status, indexed_at)
+                 VALUES (?1, ?2, 1, 1, 'png', 'ok', ?3)",
+            )
+            .unwrap();
+        let mut rating = tx
+            .prepare(
+                "INSERT INTO image_rating(rel_path, stars, updated_at)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .unwrap();
+        for index in 0..ROWS {
+            let rel_path = format!("file-{index:06}.png");
+            image.execute(params![index + 1, rel_path, index]).unwrap();
+            rating
+                .execute(params![
+                    format!("file-{index:06}.png"),
+                    (index % 5) + 1,
+                    index
+                ])
+                .unwrap();
+        }
+        drop(image);
+        drop(rating);
+        tx.commit().unwrap();
+    }
+
+    let aggregates = average(ITERATIONS, || {
+        let (total, max_indexed): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
+                 FROM image WHERE deleted_at IS NULL",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let (rated, rating_sum, max_updated): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(stars), 0), COALESCE(MAX(updated_at), 0)
+                 FROM image_rating",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        let _ = format!("workspace|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}");
+    });
+    let counter = average(ITERATIONS, || {
+        let _ = format!("workspace|{}", revision::current());
+    });
+
+    println!(
+        "revision key ({} rows): aggregate {:?}/iter, counter {:?}/iter, speedup {:.0}x",
+        ROWS,
+        aggregates,
+        counter,
+        aggregates.as_secs_f64() / counter.as_secs_f64().max(f64::EPSILON)
+    );
+}
+
+#[test]
+#[ignore = "run with cargo test --release --test p0_bench -- --ignored --nocapture"]
+fn bench_search_count_rating_join() {
+    const ROWS: i64 = 20_000;
+    const ITERATIONS: u32 = 10;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".pixtrace")).unwrap();
+    let mut conn = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    {
+        let tx = conn.transaction().unwrap();
+        let mut image = tx
+            .prepare(
+                "INSERT INTO image(id, rel_path, file_size, mtime_ns, format, parse_status)
+                 VALUES (?1, ?2, 1024, 1, 'png', 'ok')",
+            )
+            .unwrap();
+        let mut fts = tx
+            .prepare(
+                "INSERT INTO image_fts(rowid, positive, negative, model, loras)
+                 VALUES (?1, 'masterpiece', '', 'sdxl', '')",
+            )
+            .unwrap();
+        let mut rating = tx
+            .prepare("INSERT INTO image_rating(rel_path, stars, updated_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for index in 0..ROWS {
+            let rel_path = format!("file-{index:06}.png");
+            image.execute(params![index + 1, rel_path]).unwrap();
+            fts.execute([index + 1]).unwrap();
+            rating
+                .execute(params![
+                    format!("file-{index:06}.png"),
+                    (index % 5) + 1,
+                    index
+                ])
+                .unwrap();
+        }
+        drop(image);
+        drop(fts);
+        drop(rating);
+        tx.commit().unwrap();
+    }
+
+    let count_without_join = average(ITERATIONS, || {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM image i
+                 JOIN image_fts ON image_fts.rowid = i.id
+                 WHERE i.deleted_at IS NULL AND image_fts MATCH 'masterpiece'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, ROWS);
+    });
+    let count_with_join = average(ITERATIONS, || {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM image i
+                 JOIN image_fts ON image_fts.rowid = i.id
+                 LEFT JOIN image_rating r ON r.rel_path = i.rel_path
+                 WHERE i.deleted_at IS NULL AND image_fts MATCH 'masterpiece'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, ROWS);
+    });
+
+    println!(
+        "search count ({} rows): without rating join {:?}/iter, with join {:?}/iter, saved {:.1}%",
+        ROWS,
+        count_without_join,
+        count_with_join,
+        (1.0 - count_without_join.as_secs_f64() / count_with_join.as_secs_f64().max(f64::EPSILON))
+            * 100.0
+    );
+}
+
+#[test]
+#[ignore = "run with cargo test --release --test p0_bench -- --ignored --nocapture"]
+fn bench_scan_lock_latency() {
+    const FILES: usize = 10_000;
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..FILES {
+        std::fs::write(dir.path().join(format!("file-{index:05}.png")), b"x").unwrap();
+    }
+    std::fs::create_dir_all(dir.path().join(".pixtrace")).unwrap();
+    let db_path = dir.path().join(".pixtrace").join("index.db");
+    // 先完成建库/迁移，避免两个连接并发首次迁移。
+    drop(db::open(&db_path).unwrap());
+    let scan_root = dir.path().to_path_buf();
+    let scan_db = db_path.clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let scan_barrier = barrier.clone();
+    let scan = thread::spawn(move || {
+        let mut conn = db::open(&scan_db).unwrap();
+        scan_barrier.wait();
+        let start = Instant::now();
+        let summary = scanner::scan(&scan_root, &mut conn).unwrap();
+        (summary, start.elapsed())
+    });
+
+    let rating_conn = db::open(&db_path).unwrap();
+    barrier.wait();
+    let mut writes = 0u64;
+    let mut max_latency = Duration::ZERO;
+    let mut index = 0i64;
+    while !scan.is_finished() {
+        let start = Instant::now();
+        rating_conn
+            .execute(
+                "INSERT INTO image_rating(rel_path, stars, updated_at)
+                 VALUES (?1, 5, ?2)
+                 ON CONFLICT(rel_path) DO UPDATE SET
+                   stars = excluded.stars,
+                   updated_at = excluded.updated_at",
+                params![format!("rating-{index:06}.png"), index],
+            )
+            .unwrap();
+        max_latency = max_latency.max(start.elapsed());
+        writes += 1;
+        index += 1;
+        thread::sleep(Duration::from_millis(2));
+    }
+    let (summary, scan_elapsed) = scan.join().unwrap();
+    assert_eq!(summary.image_count, FILES as u64);
+
+    println!(
+        "scan lock ({} files): scan {:?}, concurrent rating writes {}, max latency {:?}",
+        FILES, scan_elapsed, writes, max_latency
     );
 }

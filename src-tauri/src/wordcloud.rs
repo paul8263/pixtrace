@@ -85,7 +85,7 @@ fn suggest_prompt_terms_impl(
         return Ok(Vec::new());
     }
     let result = state.with_read_opt(|conn, root| {
-        let revision = crate::stats::revision_key(conn, root)?;
+        let revision = crate::stats::revision_key(root);
         let vocab = state.wordcloud.vocabulary(conn, &revision)?;
         Ok(vocabulary_suggestions_from(&vocab, prefix, limit))
     });

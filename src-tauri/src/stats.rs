@@ -154,7 +154,7 @@ pub async fn get_stats_overview(app: AppHandle) -> Result<StatsOverview, String>
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let result = state.with_read_opt(|conn, root| {
-            let key = revision_key(conn, root)?;
+            let key = revision_key(root);
             if let Some(cached) = state.stats.get_overview(&key) {
                 return Ok(cached);
             }
@@ -191,7 +191,7 @@ pub async fn get_prompt_term_analysis(
         let include_ratings = include_ratings.unwrap_or(false);
         let state = app.state::<AppState>();
         let result = state.with_read_opt(|conn, root| {
-            let revision = revision_key(conn, root)?;
+            let revision = revision_key(root);
             let key = cache_key(
                 &revision,
                 limit,
@@ -642,23 +642,10 @@ fn term_rating_stats(conn: &Connection, min_count: u64) -> Result<(Option<f64>, 
     Ok((global_average, stats))
 }
 
-pub(crate) fn revision_key(conn: &Connection, root: &Path) -> Result<String> {
-    let (total, max_indexed): (i64, i64) = conn
-        .prepare_cached(
-            "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
-             FROM image WHERE deleted_at IS NULL",
-        )?
-        .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let (rated, rating_sum, max_updated): (i64, i64, i64) = conn
-        .prepare_cached(
-            "SELECT COUNT(*), COALESCE(SUM(stars), 0), COALESCE(MAX(updated_at), 0)
-             FROM image_rating",
-        )?
-        .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    Ok(format!(
-        "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}",
-        root.to_string_lossy()
-    ))
+/// 缓存修订号。写路径提交后递增 `revision::current()`，这里只做 O(1) 比较，
+/// 不再对 `image` / `image_rating` 做全表聚合。
+pub(crate) fn revision_key(root: &Path) -> String {
+    format!("{}|{}", root.to_string_lossy(), crate::revision::current())
 }
 
 fn cache_key(
@@ -850,5 +837,14 @@ mod tests {
             .unwrap()
             .items
             .is_empty());
+    }
+
+    #[test]
+    fn revision_key_tracks_data_revision() {
+        let root = Path::new("workspace");
+        let before = revision_key(root);
+        crate::revision::bump();
+        let after = revision_key(root);
+        assert_ne!(before, after);
     }
 }

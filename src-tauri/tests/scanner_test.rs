@@ -112,6 +112,33 @@ fn modified_files_are_marked_pending_again() {
 }
 
 #[test]
+fn full_scan_handles_more_than_one_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..1_100 {
+        std::fs::write(dir.path().join(format!("file-{index:04}.png")), b"x").unwrap();
+    }
+    let db_path = dir.path().join(".pixtrace").join("index.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let mut conn = db::open(&db_path).unwrap();
+
+    let first = scanner::scan(dir.path(), &mut conn).unwrap();
+    assert_eq!(first.image_count, 1_100);
+    assert_eq!(first.changed, 1_100);
+
+    let second = scanner::scan(dir.path(), &mut conn).unwrap();
+    assert_eq!(second.image_count, 1_100);
+    assert_eq!(second.changed, 0);
+    assert_eq!(second.deleted, 0);
+
+    for index in 0..1_100 {
+        std::fs::remove_file(dir.path().join(format!("file-{index:04}.png"))).unwrap();
+    }
+    let third = scanner::scan(dir.path(), &mut conn).unwrap();
+    assert_eq!(third.image_count, 0);
+    assert_eq!(third.deleted, 1_100);
+}
+
+#[test]
 fn incremental_scan_handles_100_added_modified_and_deleted_files() {
     let dir = tempfile::tempdir().unwrap();
     for index in 0..300 {

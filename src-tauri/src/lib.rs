@@ -12,6 +12,7 @@ pub mod paths;
 pub mod prompt;
 pub mod protocol;
 pub mod ratings;
+pub mod revision;
 pub mod scanner;
 pub mod settings;
 pub mod stats;

@@ -153,6 +153,7 @@ pub fn set(conn: &Connection, id: i64, stars: u8) -> Result<RatingResult> {
            updated_at = excluded.updated_at",
         params![rel_path, stars, updated_at],
     )?;
+    crate::revision::bump();
     Ok(RatingResult {
         id,
         rel_path,
@@ -163,10 +164,13 @@ pub fn set(conn: &Connection, id: i64, stars: u8) -> Result<RatingResult> {
 
 pub fn clear(conn: &Connection, id: i64) -> Result<RatingResult> {
     let rel_path = image_rel_path(conn, id)?;
-    conn.execute(
+    let changed = conn.execute(
         "DELETE FROM image_rating WHERE rel_path = ?1",
         params![rel_path],
     )?;
+    if changed > 0 {
+        crate::revision::bump();
+    }
     Ok(RatingResult {
         id,
         rel_path,
@@ -241,6 +245,9 @@ pub fn restore(conn: &mut Connection, root: &Path) -> Result<u64> {
         }
     }
     tx.commit()?;
+    if restored > 0 {
+        crate::revision::bump();
+    }
     Ok(restored)
 }
 

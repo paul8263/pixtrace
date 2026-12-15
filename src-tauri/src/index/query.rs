@@ -199,6 +199,7 @@ struct QueryParts {
     has_fts: bool,
     need_rating: bool,
     from: String,
+    from_count: String,
     where_sql: String,
     values: Vec<Value>,
 }
@@ -219,14 +220,23 @@ fn build_query_parts(params: &SearchParams, include_stars: bool) -> (QueryParts,
         || !filters.ratings.is_empty()
         || filters.unrated
         || params.sort == Sort::Rating;
+    // COUNT 不输出 stars、也不排序，只有评级筛选才需要 join。
+    let need_rating_filter = !filters.ratings.is_empty() || filters.unrated;
 
-    let mut from = String::from("FROM image i");
+    let mut base_from = String::from("FROM image i");
     if has_fts {
-        from.push_str(" JOIN image_fts ON image_fts.rowid = i.id");
+        base_from.push_str(" JOIN image_fts ON image_fts.rowid = i.id");
     }
-    if need_rating {
-        from.push_str(" LEFT JOIN image_rating r ON r.rel_path = i.rel_path");
-    }
+    let from = if need_rating {
+        format!("{base_from} LEFT JOIN image_rating r ON r.rel_path = i.rel_path")
+    } else {
+        base_from.clone()
+    };
+    let from_count = if need_rating_filter {
+        format!("{base_from} LEFT JOIN image_rating r ON r.rel_path = i.rel_path")
+    } else {
+        base_from
+    };
 
     let mut values: Vec<Value> = Vec::new();
     let mut clauses = vec!["i.deleted_at IS NULL".to_string()];
@@ -343,6 +353,7 @@ fn build_query_parts(params: &SearchParams, include_stars: bool) -> (QueryParts,
             has_fts,
             need_rating,
             from,
+            from_count,
             where_sql: clauses.join(" AND "),
             values,
         },
@@ -701,6 +712,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
             has_fts,
             need_rating,
             from,
+            from_count,
             where_sql,
             values,
         },
@@ -708,7 +720,7 @@ pub fn search(conn: &Connection, params: &SearchParams) -> Result<SearchResult> 
     ) = build_query_parts(params, true);
 
     let total: i64 = if params.count_total {
-        let count_sql = format!("SELECT COUNT(*) {from} WHERE {where_sql}");
+        let count_sql = format!("SELECT COUNT(*) {from_count} WHERE {where_sql}");
         let mut statement = conn.prepare_cached(&count_sql)?;
         statement.query_row(params_from_iter(values.iter()), |row| row.get(0))?
     } else {
@@ -1107,5 +1119,47 @@ mod tests {
         let positive = positive.expect("positive query");
         assert!(positive.contains('"'));
         assert!(positive.contains("女孩"));
+    }
+
+    #[test]
+    fn count_query_skips_rating_join_without_rating_filters() {
+        let params = SearchParams {
+            query: "red".to_string(),
+            ..SearchParams::default()
+        };
+        let (parts, _) = build_query_parts(&params, true);
+        assert!(parts.from.contains("LEFT JOIN image_rating"));
+        assert!(!parts.from_count.contains("LEFT JOIN image_rating"));
+    }
+
+    #[test]
+    fn count_query_keeps_rating_join_for_rating_filters() {
+        let exact = SearchParams {
+            query: "red".to_string(),
+            rating: Some(4),
+            ..SearchParams::default()
+        };
+        let (parts, _) = build_query_parts(&exact, true);
+        assert!(parts.from_count.contains("LEFT JOIN image_rating"));
+
+        let unrated = SearchParams {
+            query: "red".to_string(),
+            unrated: true,
+            ..SearchParams::default()
+        };
+        let (parts, _) = build_query_parts(&unrated, true);
+        assert!(parts.from_count.contains("LEFT JOIN image_rating"));
+    }
+
+    #[test]
+    fn count_query_skips_rating_join_for_rating_sort_only() {
+        let params = SearchParams {
+            query: "red".to_string(),
+            sort: Sort::Rating,
+            ..SearchParams::default()
+        };
+        let (parts, _) = build_query_parts(&params, true);
+        assert!(parts.from.contains("LEFT JOIN image_rating"));
+        assert!(!parts.from_count.contains("LEFT JOIN image_rating"));
     }
 }
