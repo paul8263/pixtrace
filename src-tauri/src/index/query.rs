@@ -188,6 +188,41 @@ pub struct FilterOptions {
     pub stars_min: [u64; 5],
 }
 
+/// 与评级无关的筛选项，只在图片集合/索引内容变化时失效。
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterFacets {
+    pub models: Vec<String>,
+    pub samplers: Vec<String>,
+    pub loras: Vec<String>,
+    pub formats: Vec<String>,
+    pub parse_statuses: Vec<String>,
+}
+
+/// 与评级相关的计数，评级变化时需要单独刷新。
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingCounts {
+    pub unrated: u64,
+    pub stars_exact: [u64; 5],
+    pub stars_min: [u64; 5],
+}
+
+impl FilterOptions {
+    pub fn from_parts(facets: FilterFacets, counts: RatingCounts) -> Self {
+        Self {
+            models: facets.models,
+            samplers: facets.samplers,
+            loras: facets.loras,
+            formats: facets.formats,
+            parse_statuses: facets.parse_statuses,
+            unrated: counts.unrated,
+            stars_exact: counts.stars_exact,
+            stars_min: counts.stars_min,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct QueryTerm {
     tokens: Vec<String>,
@@ -838,6 +873,23 @@ fn cursor_clause(sort: Sort, cursor: &SearchCursor, values: &mut Vec<Value>) -> 
 }
 
 pub fn filter_options(conn: &Connection) -> Result<FilterOptions> {
+    Ok(FilterOptions::from_parts(
+        filter_facets(conn)?,
+        rating_counts(conn)?,
+    ))
+}
+
+pub fn filter_facets(conn: &Connection) -> Result<FilterFacets> {
+    Ok(FilterFacets {
+        models: collect_column(conn, "model_name")?,
+        samplers: collect_column(conn, "sampler")?,
+        loras: collect_loras(conn)?,
+        formats: collect_column(conn, "format")?,
+        parse_statuses: collect_column(conn, "parse_status")?,
+    })
+}
+
+pub fn rating_counts(conn: &Connection) -> Result<RatingCounts> {
     let mut statement = conn.prepare_cached(
         "SELECT
            COUNT(CASE WHEN r.stars IS NULL THEN 1 END),
@@ -874,12 +926,7 @@ pub fn filter_options(conn: &Connection) -> Result<FilterOptions> {
         running += stars_exact[index];
         stars_min[index] = running;
     }
-    Ok(FilterOptions {
-        models: collect_column(conn, "model_name")?,
-        samplers: collect_column(conn, "sampler")?,
-        loras: collect_loras(conn)?,
-        formats: collect_column(conn, "format")?,
-        parse_statuses: collect_column(conn, "parse_status")?,
+    Ok(RatingCounts {
         unrated: unrated.max(0) as u64,
         stars_exact,
         stars_min,

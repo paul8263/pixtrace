@@ -153,7 +153,7 @@ pub fn set(conn: &Connection, id: i64, stars: u8) -> Result<RatingResult> {
            updated_at = excluded.updated_at",
         params![rel_path, stars, updated_at],
     )?;
-    crate::revision::bump();
+    crate::revision::bump_rating();
     Ok(RatingResult {
         id,
         rel_path,
@@ -169,7 +169,7 @@ pub fn clear(conn: &Connection, id: i64) -> Result<RatingResult> {
         params![rel_path],
     )?;
     if changed > 0 {
-        crate::revision::bump();
+        crate::revision::bump_rating();
     }
     Ok(RatingResult {
         id,
@@ -246,7 +246,7 @@ pub fn restore(conn: &mut Connection, root: &Path) -> Result<u64> {
     }
     tx.commit()?;
     if restored > 0 {
-        crate::revision::bump();
+        crate::revision::bump_rating();
     }
     Ok(restored)
 }

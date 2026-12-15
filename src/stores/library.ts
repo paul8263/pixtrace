@@ -129,7 +129,6 @@ export const useLibraryStore = defineStore("library", () => {
 
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
-  let filterOptionsTimer: ReturnType<typeof setTimeout> | null = null;
 
   function loadSearchHistory(root: string | null): SearchParams[] {
     if (!root) return [];
@@ -552,10 +551,6 @@ export const useLibraryStore = defineStore("library", () => {
   async function resetWorkspace(root: string | null = null) {
     cancelQueryTimer();
     cancelPersistTimer();
-    if (filterOptionsTimer !== null) {
-      clearTimeout(filterOptionsTimer);
-      filterOptionsTimer = null;
-    }
     query.value = "";
     searchPending.value = false;
     resetFilters();
@@ -590,14 +585,6 @@ export const useLibraryStore = defineStore("library", () => {
     } catch {
       // Keep the previous options when the workspace is not ready yet.
     }
-  }
-
-  function scheduleLoadFilterOptions() {
-    if (filterOptionsTimer !== null) clearTimeout(filterOptionsTimer);
-    filterOptionsTimer = setTimeout(() => {
-      filterOptionsTimer = null;
-      void loadFilterOptions();
-    }, 500);
   }
 
   function adjustFilterOptionsForRating(
@@ -1014,7 +1001,9 @@ export const useLibraryStore = defineStore("library", () => {
   }
 
   async function setRating(id: number, stars: number | null) {
-    const previous = findImage(id)?.stars ?? null;
+    const previous =
+      findImage(id)?.stars ??
+      (directItem.value?.id === id ? directItem.value.stars : null);
     if (previous === stars) return;
     updateImageStars(id, stars);
     adjustFilterOptionsForRating(previous, stars);
@@ -1024,7 +1013,6 @@ export const useLibraryStore = defineStore("library", () => {
       } else {
         await invokeSetRating(id, stars);
       }
-      scheduleLoadFilterOptions();
     } catch (cause) {
       updateImageStars(id, previous);
       adjustFilterOptionsForRating(stars, previous);

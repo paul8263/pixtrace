@@ -95,7 +95,8 @@ pub struct PromptTermAnalysisResult {
 pub struct StatsService {
     cached_analysis: Mutex<HashMap<String, PromptTermAnalysisResult>>,
     cached_overview: Mutex<Option<(String, StatsOverview)>>,
-    cached_filter_options: Mutex<Option<(String, crate::index::query::FilterOptions)>>,
+    cached_filter_facets: Mutex<Option<(String, crate::index::query::FilterFacets)>>,
+    cached_rating_counts: Mutex<Option<(String, crate::index::query::RatingCounts)>>,
 }
 
 impl StatsService {
@@ -127,24 +128,31 @@ impl StatsService {
         }
     }
 
-    pub(crate) fn get_filter_options(
-        &self,
-        key: &str,
-    ) -> Option<crate::index::query::FilterOptions> {
-        let cache = self.cached_filter_options.lock().ok()?;
+    pub(crate) fn get_filter_facets(&self, key: &str) -> Option<crate::index::query::FilterFacets> {
+        let cache = self.cached_filter_facets.lock().ok()?;
         cache
             .as_ref()
             .filter(|(cached_key, _)| cached_key == key)
-            .map(|(_, options)| options.clone())
+            .map(|(_, facets)| facets.clone())
     }
 
-    pub(crate) fn set_filter_options(
-        &self,
-        key: String,
-        options: crate::index::query::FilterOptions,
-    ) {
-        if let Ok(mut cache) = self.cached_filter_options.lock() {
-            *cache = Some((key, options));
+    pub(crate) fn set_filter_facets(&self, key: String, facets: crate::index::query::FilterFacets) {
+        if let Ok(mut cache) = self.cached_filter_facets.lock() {
+            *cache = Some((key, facets));
+        }
+    }
+
+    pub(crate) fn get_rating_counts(&self, key: &str) -> Option<crate::index::query::RatingCounts> {
+        let cache = self.cached_rating_counts.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|(cached_key, _)| cached_key == key)
+            .map(|(_, counts)| counts.clone())
+    }
+
+    pub(crate) fn set_rating_counts(&self, key: String, counts: crate::index::query::RatingCounts) {
+        if let Ok(mut cache) = self.cached_rating_counts.lock() {
+            *cache = Some((key, counts));
         }
     }
 }
@@ -648,6 +656,25 @@ pub(crate) fn revision_key(root: &Path) -> String {
     format!("{}|{}", root.to_string_lossy(), crate::revision::current())
 }
 
+/// 与评级无关的筛选项 key：评级变化不会让它失效。
+pub(crate) fn filter_facets_key(root: &Path) -> String {
+    format!(
+        "{}|{}",
+        root.to_string_lossy(),
+        crate::revision::image_revision()
+    )
+}
+
+/// 评级计数 key：图片集合或评级变化都会让它失效。
+pub(crate) fn filter_ratings_key(root: &Path) -> String {
+    format!(
+        "{}|{}|{}",
+        root.to_string_lossy(),
+        crate::revision::image_revision(),
+        crate::revision::rating_revision()
+    )
+}
+
 fn cache_key(
     revision: &str,
     limit: u32,
@@ -687,6 +714,8 @@ fn format_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static REVISION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn setup_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -841,10 +870,28 @@ mod tests {
 
     #[test]
     fn revision_key_tracks_data_revision() {
+        let _guard = REVISION_TEST_LOCK.lock().unwrap();
         let root = Path::new("workspace");
         let before = revision_key(root);
         crate::revision::bump();
         let after = revision_key(root);
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn filter_keys_split_image_and_rating_revisions() {
+        let _guard = REVISION_TEST_LOCK.lock().unwrap();
+        let root = Path::new("workspace");
+        let facets_before = filter_facets_key(root);
+        let ratings_before = filter_ratings_key(root);
+
+        crate::revision::bump_rating();
+        assert_eq!(filter_facets_key(root), facets_before);
+        assert_ne!(filter_ratings_key(root), ratings_before);
+
+        let facets_after_rating = filter_facets_key(root);
+        crate::revision::bump_image();
+        assert_ne!(filter_facets_key(root), facets_after_rating);
+        assert_ne!(filter_ratings_key(root), ratings_before);
     }
 }

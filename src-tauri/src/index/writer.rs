@@ -109,7 +109,7 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
     }
     tx.commit()?;
     if !items.is_empty() {
-        crate::revision::bump();
+        crate::revision::bump_image();
     }
     Ok(())
 }

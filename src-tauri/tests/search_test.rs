@@ -411,6 +411,17 @@ fn returns_filter_options() {
         vec!["flux.safetensors", "sd15.safetensors", "sdxl.safetensors"]
     );
     assert_eq!(options.samplers, vec!["euler", "dpmpp_2m"]);
+
+    let facets = query::filter_facets(&conn).unwrap();
+    let counts = query::rating_counts(&conn).unwrap();
+    assert_eq!(facets.models, options.models);
+    assert_eq!(facets.samplers, options.samplers);
+    assert_eq!(facets.loras, options.loras);
+    assert_eq!(facets.formats, options.formats);
+    assert_eq!(facets.parse_statuses, options.parse_statuses);
+    assert_eq!(counts.unrated, options.unrated);
+    assert_eq!(counts.stars_exact, options.stars_exact);
+    assert_eq!(counts.stars_min, options.stars_min);
 }
 
 #[test]

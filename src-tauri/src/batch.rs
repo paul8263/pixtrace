@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -283,6 +283,7 @@ fn batch_set_rating_impl(
         app,
         "批量评级",
         target,
+        RevisionScope::Rating,
         |app, workspace, images, cancel| {
             let mut undo = Vec::with_capacity(images.len());
             let mut applied = 0u64;
@@ -292,9 +293,8 @@ fn batch_set_rating_impl(
                 }
                 let tx = workspace.db.unchecked_transaction()?;
                 let now = now_secs();
+                let previous_ratings = prefetch_ratings(&tx, chunk).map_err(string_error)?;
                 {
-                    let mut select =
-                        tx.prepare_cached("SELECT stars FROM image_rating WHERE rel_path = ?1")?;
                     let mut upsert = tx.prepare_cached(
                         "INSERT INTO image_rating(rel_path, stars, updated_at)
                          VALUES (?1, ?2, ?3)
@@ -305,10 +305,7 @@ fn batch_set_rating_impl(
                     let mut delete =
                         tx.prepare_cached("DELETE FROM image_rating WHERE rel_path = ?1")?;
                     for image in chunk {
-                        let previous: Option<i64> = select
-                            .query_row([&image.rel_path], |row| row.get(0))
-                            .optional()
-                            .map_err(string_error)?;
+                        let previous = previous_ratings.get(&image.rel_path).copied();
                         undo.push((
                             image.rel_path.clone(),
                             previous.and_then(|value| u8::try_from(value).ok()),
@@ -341,6 +338,7 @@ fn batch_set_tags_impl(
         app,
         "批量标签",
         target,
+        RevisionScope::None,
         |app, workspace, images, cancel| {
             let mut add = existing_tag_ids(&workspace.db, &add_tag_ids)?;
             let remove = existing_tag_ids(&workspace.db, &remove_tag_ids)?;
@@ -353,13 +351,8 @@ fn batch_set_tags_impl(
                 }
                 let tx = workspace.db.unchecked_transaction()?;
                 let now = now_secs();
+                let previous_tags = prefetch_image_tags(&tx, chunk).map_err(string_error)?;
                 {
-                    let mut previous_statement = tx
-                        .prepare_cached(
-                            "SELECT tag_id FROM image_tag
-                             WHERE rel_path = ?1 ORDER BY tag_id",
-                        )
-                        .map_err(string_error)?;
                     let mut delete = tx
                         .prepare_cached("DELETE FROM image_tag WHERE rel_path = ?1 AND tag_id = ?2")
                         .map_err(string_error)?;
@@ -370,11 +363,10 @@ fn batch_set_tags_impl(
                         )
                         .map_err(string_error)?;
                     for image in chunk {
-                        let previous = previous_statement
-                            .query_map([&image.rel_path], |row| row.get(0))
-                            .map_err(string_error)?
-                            .collect::<rusqlite::Result<Vec<i64>>>()
-                            .map_err(string_error)?;
+                        let previous = previous_tags
+                            .get(&image.rel_path)
+                            .cloned()
+                            .unwrap_or_default();
                         undo.push((image.rel_path.clone(), previous));
                         for tag_id in &remove {
                             delete
@@ -407,6 +399,7 @@ fn batch_set_favorite_impl(
         app,
         "批量收藏",
         target,
+        RevisionScope::None,
         |app, workspace, images, cancel| {
             let mut undo = Vec::with_capacity(images.len());
             let mut applied = 0u64;
@@ -416,10 +409,8 @@ fn batch_set_favorite_impl(
                 }
                 let tx = workspace.db.unchecked_transaction()?;
                 let now = now_secs();
+                let previous_favorites = prefetch_favorites(&tx, chunk).map_err(string_error)?;
                 {
-                    let mut select = tx
-                        .prepare_cached("SELECT 1 FROM image_favorite WHERE rel_path = ?1")
-                        .map_err(string_error)?;
                     let mut insert = tx
                         .prepare_cached(
                             "INSERT OR IGNORE INTO image_favorite(rel_path, created_at)
@@ -429,11 +420,7 @@ fn batch_set_favorite_impl(
                     let mut delete =
                         tx.prepare_cached("DELETE FROM image_favorite WHERE rel_path = ?1")?;
                     for image in chunk {
-                        let previous = select
-                            .query_row([&image.rel_path], |_| Ok(()))
-                            .optional()
-                            .map_err(string_error)?
-                            .is_some();
+                        let previous = previous_favorites.contains(&image.rel_path);
                         undo.push((image.rel_path.clone(), previous));
                         if favorite {
                             insert
@@ -470,99 +457,202 @@ fn batch_album_impl(
     } else {
         "批量移出相册"
     };
-    run_batch(app, label, target, |app, workspace, images, cancel| {
-        let album_exists = workspace
-            .db
-            .query_row("SELECT 1 FROM album WHERE id = ?1", [album_id], |_| Ok(()))
-            .optional()
-            .map_err(string_error)?
-            .is_some();
-        if !album_exists {
-            bail!("相册不存在");
-        }
-        let mut undo = Vec::with_capacity(images.len());
-        let mut applied = 0u64;
-        for chunk in images.chunks(CHUNK_SIZE) {
-            if cancel.load(Ordering::Relaxed) {
-                return Ok((
-                    applied,
-                    Vec::new(),
-                    true,
-                    Some(if add {
-                        UndoAction::AlbumAdded {
-                            album_id,
-                            rel_paths: undo,
-                        }
-                    } else {
-                        UndoAction::AlbumRemoved {
-                            album_id,
-                            rel_paths: undo,
-                        }
-                    }),
-                ));
+    run_batch(
+        app,
+        label,
+        target,
+        RevisionScope::None,
+        |app, workspace, images, cancel| {
+            let album_exists = workspace
+                .db
+                .query_row("SELECT 1 FROM album WHERE id = ?1", [album_id], |_| Ok(()))
+                .optional()
+                .map_err(string_error)?
+                .is_some();
+            if !album_exists {
+                bail!("相册不存在");
             }
-            let tx = workspace.db.unchecked_transaction()?;
-            let now = now_secs();
-            {
-                let mut select = tx
-                    .prepare_cached(
-                        "SELECT 1 FROM album_image
-                         WHERE album_id = ?1 AND rel_path = ?2",
-                    )
-                    .map_err(string_error)?;
-                let mut insert = tx
-                    .prepare_cached(
-                        "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
-                         VALUES (?1, ?2, ?3)",
-                    )
-                    .map_err(string_error)?;
-                let mut delete = tx
-                    .prepare_cached("DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2")
-                    .map_err(string_error)?;
-                for image in chunk {
-                    let previous = select
-                        .query_row(params![album_id, image.rel_path], |_| Ok(()))
-                        .optional()
-                        .map_err(string_error)?
-                        .is_some();
-                    if add != previous {
-                        undo.push(image.rel_path.clone());
-                    }
-                    if add {
-                        insert
-                            .execute(params![album_id, image.rel_path, now])
-                            .map_err(string_error)?;
-                    } else {
-                        delete
-                            .execute(params![album_id, image.rel_path])
-                            .map_err(string_error)?;
-                    }
-                    applied += 1;
+            let mut undo = Vec::with_capacity(images.len());
+            let mut applied = 0u64;
+            for chunk in images.chunks(CHUNK_SIZE) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok((
+                        applied,
+                        Vec::new(),
+                        true,
+                        Some(if add {
+                            UndoAction::AlbumAdded {
+                                album_id,
+                                rel_paths: undo,
+                            }
+                        } else {
+                            UndoAction::AlbumRemoved {
+                                album_id,
+                                rel_paths: undo,
+                            }
+                        }),
+                    ));
                 }
+                let tx = workspace.db.unchecked_transaction()?;
+                let now = now_secs();
+                let previous_members =
+                    prefetch_album_members(&tx, album_id, chunk).map_err(string_error)?;
+                {
+                    let mut insert = tx
+                        .prepare_cached(
+                            "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
+                         VALUES (?1, ?2, ?3)",
+                        )
+                        .map_err(string_error)?;
+                    let mut delete = tx
+                        .prepare_cached(
+                            "DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2",
+                        )
+                        .map_err(string_error)?;
+                    for image in chunk {
+                        let previous = previous_members.contains(&image.rel_path);
+                        if add != previous {
+                            undo.push(image.rel_path.clone());
+                        }
+                        if add {
+                            insert
+                                .execute(params![album_id, image.rel_path, now])
+                                .map_err(string_error)?;
+                        } else {
+                            delete
+                                .execute(params![album_id, image.rel_path])
+                                .map_err(string_error)?;
+                        }
+                        applied += 1;
+                    }
+                }
+                tx.commit().map_err(string_error)?;
+                update_progress(app, label, images.len() as u64, applied, 0, false);
             }
-            tx.commit().map_err(string_error)?;
-            update_progress(app, label, images.len() as u64, applied, 0, false);
+            organize::export_collections(&workspace.db, &workspace.root).map_err(string_error)?;
+            let action = if add {
+                UndoAction::AlbumAdded {
+                    album_id,
+                    rel_paths: undo,
+                }
+            } else {
+                UndoAction::AlbumRemoved {
+                    album_id,
+                    rel_paths: undo,
+                }
+            };
+            Ok((applied, Vec::new(), false, Some(action)))
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum RevisionScope {
+    None,
+    Image,
+    Rating,
+}
+
+const PREFETCH_CHUNK: usize = 500;
+
+fn prefetch_ratings(conn: &Connection, images: &[ImageRef]) -> Result<HashMap<String, i64>> {
+    let mut ratings = HashMap::new();
+    for chunk in images.chunks(PREFETCH_CHUNK) {
+        let sql = format!(
+            "SELECT rel_path, stars FROM image_rating WHERE rel_path IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare_cached(&sql)?;
+        let rows = statement.query_map(
+            params_from_iter(chunk.iter().map(|image| image.rel_path.as_str())),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        for row in rows {
+            let (rel_path, stars) = row?;
+            ratings.insert(rel_path, stars);
         }
-        organize::export_collections(&workspace.db, &workspace.root).map_err(string_error)?;
-        let action = if add {
-            UndoAction::AlbumAdded {
-                album_id,
-                rel_paths: undo,
-            }
-        } else {
-            UndoAction::AlbumRemoved {
-                album_id,
-                rel_paths: undo,
-            }
-        };
-        Ok((applied, Vec::new(), false, Some(action)))
-    })
+    }
+    Ok(ratings)
+}
+
+fn prefetch_favorites(conn: &Connection, images: &[ImageRef]) -> Result<HashSet<String>> {
+    let mut favorites = HashSet::new();
+    for chunk in images.chunks(PREFETCH_CHUNK) {
+        let sql = format!(
+            "SELECT rel_path FROM image_favorite WHERE rel_path IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare_cached(&sql)?;
+        let rows = statement.query_map(
+            params_from_iter(chunk.iter().map(|image| image.rel_path.as_str())),
+            |row| row.get::<_, String>(0),
+        )?;
+        for row in rows {
+            favorites.insert(row?);
+        }
+    }
+    Ok(favorites)
+}
+
+fn prefetch_image_tags(
+    conn: &Connection,
+    images: &[ImageRef],
+) -> Result<HashMap<String, Vec<i64>>> {
+    let mut tags: HashMap<String, Vec<i64>> = HashMap::new();
+    for chunk in images.chunks(PREFETCH_CHUNK) {
+        let sql = format!(
+            "SELECT rel_path, tag_id FROM image_tag
+             WHERE rel_path IN ({}) ORDER BY rel_path, tag_id",
+            placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare_cached(&sql)?;
+        let rows = statement.query_map(
+            params_from_iter(chunk.iter().map(|image| image.rel_path.as_str())),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        for row in rows {
+            let (rel_path, tag_id) = row?;
+            tags.entry(rel_path).or_default().push(tag_id);
+        }
+    }
+    Ok(tags)
+}
+
+fn prefetch_album_members(
+    conn: &Connection,
+    album_id: i64,
+    images: &[ImageRef],
+) -> Result<HashSet<String>> {
+    let mut members = HashSet::new();
+    for chunk in images.chunks(PREFETCH_CHUNK) {
+        let sql = format!(
+            "SELECT rel_path FROM album_image
+             WHERE album_id = ? AND rel_path IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut values = Vec::with_capacity(chunk.len() + 1);
+        values.push(Value::Integer(album_id));
+        values.extend(
+            chunk
+                .iter()
+                .map(|image| Value::Text(image.rel_path.clone())),
+        );
+        let mut statement = conn.prepare_cached(&sql)?;
+        let rows = statement.query_map(params_from_iter(values.iter()), |row| {
+            row.get::<_, String>(0)
+        })?;
+        for row in rows {
+            members.insert(row?);
+        }
+    }
+    Ok(members)
 }
 
 fn run_batch<F>(
     app: &AppHandle,
     label: &str,
     target: BatchTarget,
+    revision: RevisionScope,
     task: F,
 ) -> Result<BatchResult, String>
 where
@@ -635,7 +725,11 @@ where
         }
         if applied > 0 {
             state.fingerprint.bump_revision();
-            crate::revision::bump();
+            match revision {
+                RevisionScope::Image => crate::revision::bump_image(),
+                RevisionScope::Rating => crate::revision::bump_rating(),
+                RevisionScope::None => {}
+            }
             if let Some(action) = undo {
                 state.batch.set_undo(UndoEntry {
                     label: label.to_string(),
@@ -1087,6 +1181,7 @@ fn batch_delete_impl(
         app,
         "批量删除",
         target,
+        RevisionScope::Image,
         |_app, workspace, images, cancel| {
             let mut deleted = Vec::with_capacity(images.len());
             let mut failures = Vec::new();
@@ -1247,6 +1342,7 @@ fn batch_move_impl(
         app,
         "批量移动",
         target,
+        RevisionScope::Image,
         |app, workspace, images, cancel| {
             if !destination.starts_with(&workspace.root) {
                 bail!("目标目录必须位于当前工作区内");
@@ -1366,6 +1462,7 @@ fn batch_rename_impl(
         app,
         "批量重命名",
         target,
+        RevisionScope::Image,
         |app, workspace, images, cancel| {
             let mut moves = Vec::with_capacity(images.len());
             let mut failures = Vec::new();
@@ -1716,5 +1813,78 @@ mod tests {
         assert_eq!(sanitize_file_name("a:b/c*d"), "a_b_c_d");
         assert_eq!(format_date(0), "19700101");
         assert_eq!(civil_from_days(0), (1970, 1, 1));
+    }
+
+    #[test]
+    fn prefetches_batch_state_per_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("index.db")).unwrap();
+        insert_image(&conn, "a.png");
+        insert_image(&conn, "b.png");
+        insert_image(&conn, "c.png");
+        conn.execute(
+            "INSERT INTO image_rating(rel_path, stars, updated_at) VALUES ('a.png', 5, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag(id, name, color, sort_order, created_at)
+             VALUES (1, 'one', 'red', 0, 1), (2, 'two', 'blue', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO image_tag(rel_path, tag_id, created_at)
+             VALUES ('a.png', 1, 1), ('a.png', 2, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO image_favorite(rel_path, created_at) VALUES ('b.png', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album(id, name, created_at, updated_at, sort_order)
+             VALUES (7, 'album', 1, 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_image(album_id, rel_path, added_at) VALUES (7, 'c.png', 1)",
+            [],
+        )
+        .unwrap();
+
+        let images = vec![
+            ImageRef {
+                id: 1,
+                rel_path: "a.png".to_string(),
+            },
+            ImageRef {
+                id: 2,
+                rel_path: "b.png".to_string(),
+            },
+            ImageRef {
+                id: 3,
+                rel_path: "c.png".to_string(),
+            },
+        ];
+
+        let ratings = prefetch_ratings(&conn, &images).unwrap();
+        assert_eq!(ratings.get("a.png"), Some(&5));
+        assert!(!ratings.contains_key("b.png"));
+
+        let favorites = prefetch_favorites(&conn, &images).unwrap();
+        assert!(favorites.contains("b.png"));
+        assert!(!favorites.contains("a.png"));
+
+        let tags = prefetch_image_tags(&conn, &images).unwrap();
+        assert_eq!(tags.get("a.png"), Some(&vec![1, 2]));
+        assert!(!tags.contains_key("b.png"));
+
+        let members = prefetch_album_members(&conn, 7, &images).unwrap();
+        assert!(members.contains("c.png"));
+        assert!(!members.contains("a.png"));
     }
 }

@@ -19,13 +19,13 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixtrace_lib::index::{db, writer};
+use pixtrace_lib::index::{db, query, writer};
 use pixtrace_lib::metadata::png;
 use pixtrace_lib::prompt::{Extracted, ParseStatus};
 use pixtrace_lib::ratings;
 use pixtrace_lib::revision;
 use pixtrace_lib::scanner;
-use rusqlite::params;
+use rusqlite::{params, params_from_iter};
 
 fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 12);
@@ -464,5 +464,138 @@ fn bench_scan_lock_latency() {
     println!(
         "scan lock ({} files): scan {:?}, concurrent rating writes {}, max latency {:?}",
         FILES, scan_elapsed, writes, max_latency
+    );
+}
+
+#[test]
+#[ignore = "run with cargo test --release --test p0_bench -- --ignored --nocapture"]
+fn bench_filter_options_split() {
+    const ROWS: i64 = 20_000;
+    const ITERATIONS: u32 = 10;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".pixtrace")).unwrap();
+    let mut conn = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    {
+        let tx = conn.transaction().unwrap();
+        let mut image = tx
+            .prepare(
+                "INSERT INTO image(id, rel_path, file_size, mtime_ns, format, parse_status,
+                                   model_name, sampler, loras)
+                 VALUES (?1, ?2, 1024, 1, 'png', 'ok', ?3, ?4, ?5)",
+            )
+            .unwrap();
+        let mut rating = tx
+            .prepare("INSERT INTO image_rating(rel_path, stars, updated_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for index in 0..ROWS {
+            let rel_path = format!("file-{index:06}.png");
+            image
+                .execute(params![
+                    index + 1,
+                    rel_path,
+                    format!("model-{}", index % 4),
+                    format!("sampler-{}", index % 3),
+                    format!("lora-{}:0.8", index % 5)
+                ])
+                .unwrap();
+            rating
+                .execute(params![
+                    format!("file-{index:06}.png"),
+                    (index % 5) + 1,
+                    index
+                ])
+                .unwrap();
+        }
+        drop(image);
+        drop(rating);
+        tx.commit().unwrap();
+    }
+
+    let facets = average(ITERATIONS, || {
+        query::filter_facets(&conn).unwrap();
+    });
+    let counts = average(ITERATIONS, || {
+        query::rating_counts(&conn).unwrap();
+    });
+    let full = average(ITERATIONS, || {
+        query::filter_options(&conn).unwrap();
+    });
+
+    println!(
+        "filter options ({} rows): full {:?}/iter, facets {:?}/iter, rating counts {:?}/iter; \
+         rating-only refresh avoids {:.0}%",
+        ROWS,
+        full,
+        facets,
+        counts,
+        (1.0 - counts.as_secs_f64() / full.as_secs_f64().max(f64::EPSILON)) * 100.0
+    );
+}
+
+#[test]
+#[ignore = "run with cargo test --release --test p0_bench -- --ignored --nocapture"]
+fn bench_batch_prefetch() {
+    const ROWS: i64 = 20_000;
+    const PREFETCH_CHUNK: usize = 500;
+    const ITERATIONS: u32 = 5;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".pixtrace")).unwrap();
+    let mut conn = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    let rel_paths: Vec<String> = (0..ROWS)
+        .map(|index| format!("file-{index:06}.png"))
+        .collect();
+    {
+        let tx = conn.transaction().unwrap();
+        let mut rating = tx
+            .prepare("INSERT INTO image_rating(rel_path, stars, updated_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for (index, rel_path) in rel_paths.iter().enumerate() {
+            rating
+                .execute(params![rel_path, (index % 5) + 1, index as i64])
+                .unwrap();
+        }
+        drop(rating);
+        tx.commit().unwrap();
+    }
+
+    let per_row = average(ITERATIONS, || {
+        let mut statement = conn
+            .prepare_cached("SELECT stars FROM image_rating WHERE rel_path = ?1")
+            .unwrap();
+        let mut count = 0;
+        for rel_path in &rel_paths {
+            let _: i64 = statement.query_row([rel_path], |row| row.get(0)).unwrap();
+            count += 1;
+        }
+        assert_eq!(count, ROWS);
+    });
+    let prefetched = average(ITERATIONS, || {
+        let mut count = 0;
+        for chunk in rel_paths.chunks(PREFETCH_CHUNK) {
+            let sql = format!(
+                "SELECT rel_path, stars FROM image_rating WHERE rel_path IN ({})",
+                vec!["?"; chunk.len()].join(",")
+            );
+            let mut statement = conn.prepare_cached(&sql).unwrap();
+            let rows = statement
+                .query_map(
+                    params_from_iter(chunk.iter().map(|value| value.as_str())),
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap();
+            for row in rows {
+                row.unwrap();
+                count += 1;
+            }
+        }
+        assert_eq!(count, ROWS);
+    });
+
+    println!(
+        "batch prefetch ({} rows): per-row {:?}/iter, prefetch {:?}/iter, speedup {:.0}x",
+        ROWS,
+        per_row,
+        prefetched,
+        per_row.as_secs_f64() / prefetched.as_secs_f64().max(f64::EPSILON)
     );
 }

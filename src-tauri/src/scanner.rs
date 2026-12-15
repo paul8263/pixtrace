@@ -121,7 +121,7 @@ pub fn scan(root: &Path, conn: &mut Connection) -> Result<ScanSummary> {
     flush_deletions(conn, &mut pending_ids, now, &mut deleted_ids, &mut deleted)?;
 
     if changed > 0 || deleted > 0 {
-        crate::revision::bump();
+        crate::revision::bump_image();
     }
 
     Ok(ScanSummary {
@@ -208,7 +208,7 @@ pub fn scan_paths(root: &Path, conn: &mut Connection, paths: &[PathBuf]) -> Resu
 
     tx.commit()?;
     if changed > 0 || deleted > 0 {
-        crate::revision::bump();
+        crate::revision::bump_image();
     }
 
     Ok(ScanSummary {

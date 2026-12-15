@@ -616,13 +616,25 @@ pub async fn get_filter_options(app: AppHandle) -> Result<FilterOptions, String>
 
 fn get_filter_options_impl(state: State<'_, AppState>) -> Result<FilterOptions, String> {
     let result = state.with_read_opt(|connection, root| {
-        let key = stats::revision_key(root);
-        if let Some(cached) = state.stats.get_filter_options(&key) {
-            return Ok(cached);
-        }
-        let options = query::filter_options(connection)?;
-        state.stats.set_filter_options(key, options.clone());
-        Ok(options)
+        let facets_key = stats::filter_facets_key(root);
+        let facets = match state.stats.get_filter_facets(&facets_key) {
+            Some(cached) => cached,
+            None => {
+                let facets = query::filter_facets(connection)?;
+                state.stats.set_filter_facets(facets_key, facets.clone());
+                facets
+            }
+        };
+        let counts_key = stats::filter_ratings_key(root);
+        let counts = match state.stats.get_rating_counts(&counts_key) {
+            Some(cached) => cached,
+            None => {
+                let counts = query::rating_counts(connection)?;
+                state.stats.set_rating_counts(counts_key, counts.clone());
+                counts
+            }
+        };
+        Ok(FilterOptions::from_parts(facets, counts))
     });
     match result {
         Ok(Some(options)) => Ok(options),
@@ -999,7 +1011,7 @@ fn delete_images_impl(
     }
     if deleted > 0 {
         state.fingerprint.bump_revision();
-        crate::revision::bump();
+        crate::revision::bump_image();
         if let Err(error) = app.emit("workspace:changed", &info) {
             tracing::warn!(%error, "workspace change event failed");
         }
@@ -1098,7 +1110,7 @@ fn open_workspace_after_root(app: &AppHandle, root: PathBuf) -> anyhow::Result<W
             rusqlite::params![prompt::PARSER_VERSION],
         )?;
         if changed > 0 {
-            crate::revision::bump();
+            crate::revision::bump_image();
         }
     }
 
@@ -1285,7 +1297,7 @@ fn rebuild_index_impl(app: &AppHandle) -> anyhow::Result<()> {
             [],
         )?;
         workspace.db.execute("DELETE FROM image_fts", [])?;
-        crate::revision::bump();
+        crate::revision::bump_image();
         (workspace.root.clone(), workspace.db_path.clone())
     };
     state.indexer.start(app.clone(), root, db_path);
