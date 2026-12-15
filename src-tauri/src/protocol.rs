@@ -99,18 +99,18 @@ async fn serve_thumb_async<R: Runtime>(app: AppHandle<R>, id: i64, size: u32) ->
     let lookup = tauri::async_runtime::spawn_blocking(move || {
         let state = lookup_app.state::<AppState>();
         state.with_read(|connection, root| {
-            let row = connection.query_row(
-                "SELECT rel_path, file_size, mtime_ns FROM image
-                 WHERE id = ?1 AND deleted_at IS NULL",
-                [id],
-                |row| {
+            let row = connection
+                .prepare_cached(
+                    "SELECT rel_path, file_size, mtime_ns FROM image
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                )?
+                .query_row([id], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, i64>(2)?,
                     ))
-                },
-            )?;
+                })?;
             Ok((root.to_path_buf(), row.0, row.1, row.2))
         })
     })
@@ -201,11 +201,9 @@ fn image_location<R: Runtime>(app: &AppHandle<R>, id: i64) -> Option<(PathBuf, S
     let state = app.state::<AppState>();
     state
         .with_read(|connection, root| {
-            let rel_path = connection.query_row(
-                "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
-                [id],
-                |row| row.get::<_, String>(0),
-            )?;
+            let rel_path = connection
+                .prepare_cached("SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL")?
+                .query_row([id], |row| row.get::<_, String>(0))?;
             Ok((root.to_path_buf(), rel_path))
         })
         .ok()

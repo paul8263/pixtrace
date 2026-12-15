@@ -187,13 +187,24 @@ pub fn export(conn: &Connection, root: &Path) -> Result<()> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let path = snapshot_path(root);
+    if let Ok(existing) = std::fs::read(&path) {
+        if let Ok(existing_snapshot) = serde_json::from_slice::<Snapshot>(&existing) {
+            if existing_snapshot.version == SNAPSHOT_VERSION
+                && snapshot_fingerprint(&existing_snapshot.ratings)
+                    == snapshot_fingerprint(&ratings)
+            {
+                return Ok(());
+            }
+        }
+    }
     let snapshot = Snapshot {
         version: SNAPSHOT_VERSION,
         exported_at: now_secs(),
         ratings,
     };
     let bytes = serde_json::to_vec_pretty(&snapshot)?;
-    write_atomic(&snapshot_path(root), &bytes)
+    write_atomic(&path, &bytes)
 }
 
 pub fn restore(conn: &mut Connection, root: &Path) -> Result<u64> {
@@ -207,24 +218,58 @@ pub fn restore(conn: &mut Connection, root: &Path) -> Result<u64> {
     };
     let snapshot: Snapshot = serde_json::from_slice(&bytes)
         .with_context(|| format!("解析评级快照失败: {}", path.display()))?;
+    if snapshot_fingerprint(&snapshot.ratings) == db_ratings_fingerprint(conn)? {
+        return Ok(0);
+    }
     let tx = conn.transaction()?;
     let mut restored = 0u64;
-    for entry in snapshot.ratings {
-        if !(1..=5).contains(&entry.stars) {
-            continue;
-        }
-        let changed = tx.execute(
+    {
+        let mut statement = tx.prepare_cached(
             "INSERT INTO image_rating(rel_path, stars, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(rel_path) DO UPDATE SET
                stars = excluded.stars,
                updated_at = excluded.updated_at
              WHERE excluded.updated_at > image_rating.updated_at",
-            params![entry.rel_path, entry.stars, entry.updated_at],
         )?;
-        restored += changed as u64;
+        for entry in snapshot.ratings {
+            if !(1..=5).contains(&entry.stars) {
+                continue;
+            }
+            let changed =
+                statement.execute(params![entry.rel_path, entry.stars, entry.updated_at])?;
+            restored += changed as u64;
+        }
     }
     tx.commit()?;
     Ok(restored)
+}
+
+fn snapshot_fingerprint(entries: &[SnapshotEntry]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for entry in entries {
+        hasher.update(entry.rel_path.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(&i64::from(entry.stars).to_le_bytes());
+        hasher.update(&entry.updated_at.to_le_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn db_ratings_fingerprint(conn: &Connection) -> Result<String> {
+    let mut statement =
+        conn.prepare("SELECT rel_path, stars, updated_at FROM image_rating ORDER BY rel_path")?;
+    let mut rows = statement.query([])?;
+    let mut hasher = blake3::Hasher::new();
+    while let Some(row) = rows.next()? {
+        let rel_path: String = row.get(0)?;
+        let stars: i64 = row.get(1)?;
+        let updated_at: i64 = row.get(2)?;
+        hasher.update(rel_path.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(&stars.to_le_bytes());
+        hasher.update(&updated_at.to_le_bytes());
+    }
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 pub fn snapshot_path(root: &Path) -> PathBuf {
@@ -232,15 +277,17 @@ pub fn snapshot_path(root: &Path) -> PathBuf {
 }
 
 fn image_rel_path(conn: &Connection, id: i64) -> Result<String> {
-    conn.query_row(
-        "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
-        [id],
-        |row| row.get(0),
-    )
-    .context("图像不存在或已删除")
+    conn.prepare_cached("SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL")?
+        .query_row([id], |row| row.get(0))
+        .context("图像不存在或已删除")
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Ok(existing) = std::fs::read(path) {
+        if existing == bytes {
+            return Ok(());
+        }
+    }
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, bytes)
         .with_context(|| format!("写入评级快照失败: {}", temp.display()))?;

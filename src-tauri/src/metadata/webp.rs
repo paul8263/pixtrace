@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -8,6 +8,10 @@ use super::{exif, xmp, ImageMetadata, MAX_TEXT_CHUNK};
 
 pub fn parse(path: &Path) -> Result<ImageMetadata> {
     let file = File::open(path).with_context(|| format!("打开 WebP 失败: {}", path.display()))?;
+    let file_len = file
+        .metadata()
+        .with_context(|| format!("读取 WebP 文件信息失败: {}", path.display()))?
+        .len();
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut meta = ImageMetadata::default();
 
@@ -34,7 +38,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
 
         match kind {
             b"VP8X" => {
-                if !read_payload(&mut reader, size, &mut meta, |payload, meta| {
+                if !read_payload(&mut reader, size, &mut meta, file_len, |payload, meta| {
                     if payload.len() >= 10 {
                         meta.width = Some(1 + read_u24(&payload[4..7]));
                         meta.height = Some(1 + read_u24(&payload[7..10]));
@@ -44,7 +48,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
                 }
             }
             b"VP8 " => {
-                if !read_payload(&mut reader, size, &mut meta, |payload, meta| {
+                if !read_payload(&mut reader, size, &mut meta, file_len, |payload, meta| {
                     if payload.len() >= 10 && payload[3..6] == [0x9d, 0x01, 0x2a] {
                         meta.width =
                             Some((u16::from_le_bytes([payload[6], payload[7]]) & 0x3fff) as u32);
@@ -56,7 +60,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
                 }
             }
             b"VP8L" => {
-                if !read_payload(&mut reader, size, &mut meta, |payload, meta| {
+                if !read_payload(&mut reader, size, &mut meta, file_len, |payload, meta| {
                     if payload.len() >= 5 && payload[0] == 0x2f {
                         let bits =
                             u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
@@ -69,7 +73,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
             }
             b"EXIF" => {
                 if size > MAX_TEXT_CHUNK {
-                    if !skip(&mut reader, size) {
+                    if !skip(&mut reader, size, file_len) {
                         meta.truncated = true;
                         break;
                     }
@@ -89,7 +93,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
             }
             b"XMP " => {
                 if size > MAX_TEXT_CHUNK {
-                    if !skip(&mut reader, size) {
+                    if !skip(&mut reader, size, file_len) {
                         meta.truncated = true;
                         break;
                     }
@@ -107,14 +111,14 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
                 }
             }
             _ => {
-                if !skip(&mut reader, size) {
+                if !skip(&mut reader, size, file_len) {
                     meta.truncated = true;
                     break;
                 }
             }
         }
 
-        if size % 2 == 1 && !skip(&mut reader, 1) {
+        if size % 2 == 1 && !skip(&mut reader, 1, file_len) {
             meta.truncated = true;
             break;
         }
@@ -123,8 +127,15 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
     Ok(meta)
 }
 
-fn read_payload<F>(reader: &mut impl Read, size: usize, meta: &mut ImageMetadata, handle: F) -> bool
+fn read_payload<R, F>(
+    reader: &mut R,
+    size: usize,
+    meta: &mut ImageMetadata,
+    file_len: u64,
+    handle: F,
+) -> bool
 where
+    R: Read + Seek,
     F: FnOnce(&[u8], &mut ImageMetadata),
 {
     const HEADER_LIMIT: usize = 16;
@@ -135,7 +146,7 @@ where
         return false;
     }
     handle(&payload, meta);
-    if size > read_len && !skip(reader, size - read_len) {
+    if size > read_len && !skip(reader, size - read_len, file_len) {
         meta.truncated = true;
         return false;
     }
@@ -146,13 +157,21 @@ fn read_u24(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
 }
 
-fn skip(reader: &mut impl Read, length: usize) -> bool {
+fn skip<R: Read + Seek>(reader: &mut R, length: usize, file_len: u64) -> bool {
     if length == 0 {
         return true;
     }
-    io::copy(&mut reader.take(length as u64), &mut io::sink())
-        .map(|skipped| skipped == length as u64)
-        .unwrap_or(false)
+    let Ok(current) = reader.stream_position() else {
+        return false;
+    };
+    let Some(target) = current.checked_add(length as u64) else {
+        return false;
+    };
+    if target > file_len {
+        let _ = reader.seek(SeekFrom::Start(file_len));
+        return false;
+    }
+    reader.seek(SeekFrom::Start(target)).is_ok()
 }
 
 #[cfg(test)]

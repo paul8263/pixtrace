@@ -98,6 +98,62 @@ fn restore_does_not_overwrite_newer_database_ratings() {
 }
 
 #[test]
+fn restore_skips_identical_snapshot_without_writing() {
+    let (dir, conn) = setup();
+    ratings::set(&conn, image_id(&conn, "a.png"), 5).unwrap();
+    ratings::set(&conn, image_id(&conn, "b.png"), 2).unwrap();
+    ratings::export(&conn, dir.path()).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE rating_writes (n INTEGER NOT NULL);
+         INSERT INTO rating_writes VALUES (0);
+         CREATE TRIGGER count_rating_inserts AFTER INSERT ON image_rating
+         BEGIN UPDATE rating_writes SET n = n + 1; END;
+         CREATE TRIGGER count_rating_updates AFTER UPDATE ON image_rating
+         BEGIN UPDATE rating_writes SET n = n + 1; END;",
+    )
+    .unwrap();
+
+    let mut conn = conn;
+    let restored = ratings::restore(&mut conn, dir.path()).unwrap();
+    assert_eq!(restored, 0);
+    let writes: i64 = conn
+        .query_row("SELECT n FROM rating_writes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(writes, 0);
+}
+
+#[test]
+fn restore_adds_missing_snapshot_entry() {
+    let (dir, conn) = setup();
+    ratings::set(&conn, image_id(&conn, "a.png"), 5).unwrap();
+    ratings::set(&conn, image_id(&conn, "b.png"), 2).unwrap();
+    ratings::export(&conn, dir.path()).unwrap();
+    conn.execute("DELETE FROM image_rating WHERE rel_path = 'b.png'", [])
+        .unwrap();
+
+    let mut conn = conn;
+    let restored = ratings::restore(&mut conn, dir.path()).unwrap();
+    assert_eq!(restored, 1);
+    assert_eq!(stars(&conn, "b.png"), Some(2));
+}
+
+#[test]
+fn export_skips_unchanged_snapshot() {
+    let (dir, conn) = setup();
+    ratings::set(&conn, image_id(&conn, "a.png"), 5).unwrap();
+    ratings::export(&conn, dir.path()).unwrap();
+    let path = ratings::snapshot_path(dir.path());
+    let old = filetime::FileTime::from_unix_time(1_600_000_000, 0);
+    filetime::set_file_mtime(&path, old).unwrap();
+
+    ratings::export(&conn, dir.path()).unwrap();
+
+    let modified =
+        filetime::FileTime::from_last_modification_time(&std::fs::metadata(&path).unwrap());
+    assert_eq!(modified.unix_seconds(), old.unix_seconds());
+}
+
+#[test]
 fn snapshot_keeps_ratings_for_missing_files() {
     let (dir, conn) = setup();
     conn.execute(

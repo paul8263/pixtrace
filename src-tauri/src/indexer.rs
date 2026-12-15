@@ -252,7 +252,7 @@ fn parse_rows(
 }
 
 fn load_pending(conn: &Connection, limit: u32) -> Result<Vec<PendingRow>> {
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT id, rel_path, format FROM image
          WHERE parse_status = 'pending' AND deleted_at IS NULL
          ORDER BY id LIMIT ?1",

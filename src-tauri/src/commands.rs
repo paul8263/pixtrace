@@ -721,8 +721,9 @@ fn tokenize_prompt_preview(text: &str) -> (Vec<prompt::tokenize::PromptToken>, b
 fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDetail, String> {
     state
         .with_read(|connection, _| {
-            let mut detail = connection.query_row(
-                "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
+            let mut detail = connection
+                .prepare_cached(
+                    "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
                         i.format, i.parse_status, i.parse_error, i.positive_prompt,
                         i.negative_prompt, i.model_name, i.loras, i.sampler, i.steps,
                         i.cfg, i.seed, i.indexed_at,
@@ -733,8 +734,8 @@ fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDet
                  FROM image i
                  LEFT JOIN image_asset a ON a.image_id = i.id
                  WHERE i.id = ?1 AND i.deleted_at IS NULL",
-                [id],
-                |row| {
+                )?
+                .query_row([id], |row| {
                     Ok(ImageDetail {
                         id: row.get(0)?,
                         rel_path: row.get(1)?,
@@ -767,8 +768,7 @@ fn get_image_detail_impl(state: State<'_, AppState>, id: i64) -> Result<ImageDet
                         favorite: false,
                         album_ids: Vec::new(),
                     })
-                },
-            )?;
+                })?;
             if let Some(text) = detail.positive_prompt.as_deref() {
                 let (tokens, truncated) = tokenize_prompt_preview(text);
                 detail.positive_tokens = tokens;
@@ -908,19 +908,18 @@ fn delete_images_impl(
             anyhow::bail!("尚未打开工作目录");
         };
         let mut targets = Vec::with_capacity(ids.len());
+        let mut select = workspace
+            .db
+            .prepare_cached("SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL")?;
         for id in ids {
-            let rel_path = workspace
-                .db
-                .query_row(
-                    "SELECT rel_path FROM image WHERE id = ?1 AND deleted_at IS NULL",
-                    [id],
-                    |row| row.get::<_, String>(0),
-                )
+            let rel_path = select
+                .query_row([id], |row| row.get::<_, String>(0))
                 .optional()?;
             if let Some(rel_path) = rel_path {
                 targets.push((id, rel_path));
             }
         }
+        drop(select);
         (workspace.root.clone(), targets)
     };
 
@@ -964,12 +963,15 @@ fn delete_images_impl(
         if !deleted_ids.is_empty() {
             let now = now_secs();
             let tx = workspace.db.transaction()?;
-            for id in &deleted_ids {
-                tx.execute(
+            {
+                let mut update = tx.prepare_cached(
                     "UPDATE image SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
-                    rusqlite::params![now, id],
                 )?;
-                tx.execute("DELETE FROM image_fts WHERE rowid = ?1", [id])?;
+                let mut delete_fts = tx.prepare_cached("DELETE FROM image_fts WHERE rowid = ?1")?;
+                for id in &deleted_ids {
+                    update.execute(rusqlite::params![now, id])?;
+                    delete_fts.execute([id])?;
+                }
             }
             tx.execute(
                 "INSERT INTO meta(key, value) VALUES('last_scan_at', ?1)
@@ -1195,7 +1197,19 @@ pub fn rescan_current(app: &AppHandle) -> anyhow::Result<WorkspaceInfo> {
     rescan_current_impl(app)
 }
 
+/// 只对监听器报告的路径做增量对账；目录会递归处理，缺失路径按文件/目录删除。
+pub fn rescan_paths(app: &AppHandle, paths: Vec<PathBuf>) -> anyhow::Result<WorkspaceInfo> {
+    rescan_with(app, |root, conn| scanner::scan_paths(root, conn, &paths))
+}
+
 fn rescan_current_impl(app: &AppHandle) -> anyhow::Result<WorkspaceInfo> {
+    rescan_with(app, scanner::scan)
+}
+
+fn rescan_with<F>(app: &AppHandle, scan: F) -> anyhow::Result<WorkspaceInfo>
+where
+    F: FnOnce(&Path, &mut Connection) -> anyhow::Result<scanner::ScanSummary>,
+{
     let state = app.state::<AppState>();
     let _guard = state
         .rescan_lock
@@ -1215,7 +1229,7 @@ fn rescan_current_impl(app: &AppHandle) -> anyhow::Result<WorkspaceInfo> {
     };
     let generation = state.workspace_generation();
     let mut conn = db::open(&db_path)?;
-    let summary = scanner::scan(&root, &mut conn)?;
+    let summary = scan(&root, &mut conn)?;
     let now = now_secs();
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('last_scan_at', ?1)

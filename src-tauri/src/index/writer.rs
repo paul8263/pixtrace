@@ -25,26 +25,8 @@ pub struct ParsedImage {
 
 pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
     let tx = conn.transaction()?;
-    for item in items {
-        let extracted = &item.extracted;
-        let search_positive = extracted
-            .positive
-            .as_deref()
-            .map(crate::prompt::search_text);
-        let search_negative = extracted
-            .negative
-            .as_deref()
-            .map(crate::prompt::search_text);
-        let prompt_hash = extracted
-            .positive
-            .as_deref()
-            .map(crate::prompt::normalize_prompt)
-            .filter(|normalized| !normalized.is_empty())
-            .map(|normalized| crate::prompt::prompt_hash(&normalized));
-        let loras = extracted.loras_text();
-        let has_workflow = i64::from(item.workflow_json.is_some());
-
-        tx.execute(
+    {
+        let mut update = tx.prepare_cached(
             "UPDATE image SET
                width = ?2, height = ?3, parse_status = ?4, parse_error = ?5,
                positive_prompt = ?6, negative_prompt = ?7, prompt_hash = ?8,
@@ -52,7 +34,41 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
                loras = ?12, sampler = ?13, steps = ?14, cfg = ?15, seed = ?16,
                indexed_at = ?17, metadata_source = ?18, has_workflow = ?19
              WHERE id = ?1",
-            params![
+        )?;
+        let mut delete_fts = tx.prepare_cached("DELETE FROM image_fts WHERE rowid = ?1")?;
+        let mut insert_fts = tx.prepare_cached(
+            "INSERT INTO image_fts(rowid, positive, negative, model, loras)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        let mut upsert_asset = tx.prepare_cached(
+            "INSERT INTO image_asset(image_id, prompt_json, workflow_json, raw_text)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(image_id) DO UPDATE SET
+               prompt_json = excluded.prompt_json,
+               workflow_json = excluded.workflow_json,
+               raw_text = excluded.raw_text",
+        )?;
+
+        for item in items {
+            let extracted = &item.extracted;
+            let search_positive = extracted
+                .positive
+                .as_deref()
+                .map(crate::prompt::search_text);
+            let search_negative = extracted
+                .negative
+                .as_deref()
+                .map(crate::prompt::search_text);
+            let prompt_hash = extracted
+                .positive
+                .as_deref()
+                .map(crate::prompt::normalize_prompt)
+                .filter(|normalized| !normalized.is_empty())
+                .map(|normalized| crate::prompt::prompt_hash(&normalized));
+            let loras = extracted.loras_text();
+            let has_workflow = i64::from(item.workflow_json.is_some());
+
+            update.execute(params![
                 item.id,
                 item.width,
                 item.height,
@@ -72,31 +88,24 @@ pub fn write_batch(conn: &mut Connection, items: &[ParsedImage]) -> Result<()> {
                 item.indexed_at,
                 item.metadata_source,
                 has_workflow,
-            ],
-        )?;
+            ])?;
 
-        tx.execute("DELETE FROM image_fts WHERE rowid = ?1", params![item.id])?;
-        tx.execute(
-            "INSERT INTO image_fts(rowid, positive, negative, model, loras)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
+            delete_fts.execute([item.id])?;
+            insert_fts.execute(params![
                 item.id,
                 search_positive,
                 search_negative,
                 extracted.model,
                 loras,
-            ],
-        )?;
+            ])?;
 
-        tx.execute(
-            "INSERT INTO image_asset(image_id, prompt_json, workflow_json, raw_text)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(image_id) DO UPDATE SET
-               prompt_json = excluded.prompt_json,
-               workflow_json = excluded.workflow_json,
-               raw_text = excluded.raw_text",
-            params![item.id, item.prompt_json, item.workflow_json, item.raw_text],
-        )?;
+            upsert_asset.execute(params![
+                item.id,
+                item.prompt_json,
+                item.workflow_json,
+                item.raw_text
+            ])?;
+        }
     }
     tx.commit()?;
     Ok(())

@@ -129,19 +129,18 @@ fn lookup_images(
 }
 
 fn query_image(conn: &rusqlite::Connection, id: i64) -> Result<ImageRef> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT rel_path, file_size, mtime_ns FROM image
          WHERE id = ?1 AND deleted_at IS NULL",
-        [id],
-        |row| {
-            Ok(ImageRef {
-                path: PathBuf::new(),
-                rel_path: row.get(0)?,
-                file_size: row.get(1)?,
-                mtime_ns: row.get(2)?,
-            })
-        },
-    )
+    )?
+    .query_row([id], |row| {
+        Ok(ImageRef {
+            path: PathBuf::new(),
+            rel_path: row.get(0)?,
+            file_size: row.get(1)?,
+            mtime_ns: row.get(2)?,
+        })
+    })
     .with_context(|| format!("图片不存在: {id}"))
 }
 

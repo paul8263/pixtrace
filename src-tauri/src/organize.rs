@@ -336,15 +336,12 @@ pub fn export_collections(conn: &Connection, root: &Path) -> Result<()> {
 pub fn image_organize_by_rel_path(conn: &Connection, rel_path: &str) -> Result<ImageOrganize> {
     let tags = tags_for_rel_path(conn, rel_path)?;
     let favorite = conn
-        .query_row(
-            "SELECT 1 FROM image_favorite WHERE rel_path = ?1",
-            [rel_path],
-            |_| Ok(()),
-        )
+        .prepare_cached("SELECT 1 FROM image_favorite WHERE rel_path = ?1")?
+        .query_row([rel_path], |_| Ok(()))
         .optional()?
         .is_some();
-    let mut statement =
-        conn.prepare("SELECT album_id FROM album_image WHERE rel_path = ?1 ORDER BY album_id")?;
+    let mut statement = conn
+        .prepare_cached("SELECT album_id FROM album_image WHERE rel_path = ?1 ORDER BY album_id")?;
     let album_ids = statement
         .query_map([rel_path], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
@@ -716,7 +713,7 @@ fn saved_queries(conn: &Connection) -> Result<Vec<SavedQueryInfo>> {
 }
 
 fn tags_for_rel_path(conn: &Connection, rel_path: &str) -> Result<Vec<TagRef>> {
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare_cached(
         "SELECT t.id, t.name, t.color
          FROM tag t
          JOIN image_tag it ON it.tag_id = t.id
@@ -774,19 +771,20 @@ fn set_image_tags_impl(
     let remove = existing_tag_ids(conn, remove_tag_ids)?;
     add.retain(|id| !remove.contains(id));
     let now = now_secs();
-    for rel_path in paths {
-        for tag_id in &remove {
-            conn.execute(
-                "DELETE FROM image_tag WHERE rel_path = ?1 AND tag_id = ?2",
-                params![rel_path, tag_id],
-            )?;
-        }
-        for tag_id in &add {
-            conn.execute(
-                "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
-                 VALUES (?1, ?2, ?3)",
-                params![rel_path, tag_id, now],
-            )?;
+    {
+        let mut delete =
+            conn.prepare_cached("DELETE FROM image_tag WHERE rel_path = ?1 AND tag_id = ?2")?;
+        let mut insert = conn.prepare_cached(
+            "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        for rel_path in paths {
+            for tag_id in &remove {
+                delete.execute(params![rel_path, tag_id])?;
+            }
+            for tag_id in &add {
+                insert.execute(params![rel_path, tag_id, now])?;
+            }
         }
     }
     Ok(())
@@ -795,15 +793,18 @@ fn set_image_tags_impl(
 fn set_favorite_impl(conn: &Connection, ids: &[i64], favorite: bool) -> Result<()> {
     let paths = rel_paths_for_ids(conn, ids)?;
     let now = now_secs();
-    for rel_path in paths {
-        if favorite {
-            conn.execute(
-                "INSERT OR IGNORE INTO image_favorite(rel_path, created_at)
-                 VALUES (?1, ?2)",
-                params![rel_path, now],
-            )?;
-        } else {
-            conn.execute("DELETE FROM image_favorite WHERE rel_path = ?1", [rel_path])?;
+    {
+        let mut insert = conn.prepare_cached(
+            "INSERT OR IGNORE INTO image_favorite(rel_path, created_at)
+             VALUES (?1, ?2)",
+        )?;
+        let mut delete = conn.prepare_cached("DELETE FROM image_favorite WHERE rel_path = ?1")?;
+        for rel_path in paths {
+            if favorite {
+                insert.execute(params![rel_path, now])?;
+            } else {
+                delete.execute([rel_path])?;
+            }
         }
     }
     Ok(())
@@ -839,12 +840,14 @@ fn add_images_to_album_impl(conn: &Connection, ids: &[i64], album_id: i64) -> Re
     ensure_album(conn, album_id)?;
     let paths = rel_paths_for_ids(conn, ids)?;
     let now = now_secs();
-    for rel_path in paths {
-        conn.execute(
+    {
+        let mut insert = conn.prepare_cached(
             "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
              VALUES (?1, ?2, ?3)",
-            params![album_id, rel_path, now],
         )?;
+        for rel_path in paths {
+            insert.execute(params![album_id, rel_path, now])?;
+        }
     }
     conn.execute(
         "UPDATE album SET updated_at = ?2 WHERE id = ?1",
@@ -856,11 +859,12 @@ fn add_images_to_album_impl(conn: &Connection, ids: &[i64], album_id: i64) -> Re
 fn remove_images_from_album_impl(conn: &Connection, ids: &[i64], album_id: i64) -> Result<()> {
     ensure_album(conn, album_id)?;
     let paths = rel_paths_for_ids(conn, ids)?;
-    for rel_path in paths {
-        conn.execute(
-            "DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2",
-            params![album_id, rel_path],
-        )?;
+    {
+        let mut delete =
+            conn.prepare_cached("DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2")?;
+        for rel_path in paths {
+            delete.execute(params![album_id, rel_path])?;
+        }
     }
     conn.execute(
         "UPDATE album SET updated_at = ?2 WHERE id = ?1",
@@ -923,7 +927,7 @@ fn rel_paths_for_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<String>> {
     let placeholders = placeholders(ids.len());
     let sql =
         format!("SELECT rel_path FROM image WHERE deleted_at IS NULL AND id IN ({placeholders})");
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(ids.iter()), |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -937,7 +941,7 @@ fn existing_tag_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     }
     let placeholders = placeholders(ids.len());
     let sql = format!("SELECT id FROM tag WHERE id IN ({placeholders})");
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(ids.iter()), |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -1142,21 +1146,30 @@ fn restore_tags(conn: &mut Connection, root: &Path) -> Result<()> {
         return Ok(());
     };
     let tx = conn.transaction()?;
-    for tag in snapshot.tags {
-        tx.execute(
+    let now = now_secs();
+    {
+        let mut insert_tag = tx.prepare_cached(
             "INSERT OR IGNORE INTO tag(id, name, color, sort_order, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![tag.id, tag.name, tag.color, tag.sort_order, tag.created_at],
         )?;
-    }
-    for assignment in snapshot.assignments {
-        for tag_id in assignment.tag_ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
-                 SELECT ?1, ?2, ?3
-                 WHERE EXISTS (SELECT 1 FROM tag WHERE id = ?2)",
-                params![assignment.rel_path, tag_id, now_secs()],
-            )?;
+        let mut insert_assignment = tx.prepare_cached(
+            "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
+             SELECT ?1, ?2, ?3
+             WHERE EXISTS (SELECT 1 FROM tag WHERE id = ?2)",
+        )?;
+        for tag in snapshot.tags {
+            insert_tag.execute(params![
+                tag.id,
+                tag.name,
+                tag.color,
+                tag.sort_order,
+                tag.created_at
+            ])?;
+        }
+        for assignment in snapshot.assignments {
+            for tag_id in assignment.tag_ids {
+                insert_assignment.execute(params![assignment.rel_path, tag_id, now])?;
+            }
         }
     }
     tx.commit()?;
@@ -1168,36 +1181,39 @@ fn restore_collections(conn: &mut Connection, root: &Path) -> Result<()> {
         return Ok(());
     };
     let tx = conn.transaction()?;
-    for rel_path in snapshot.favorites {
-        tx.execute(
+    let now = now_secs();
+    {
+        let mut insert_favorite = tx.prepare_cached(
             "INSERT OR IGNORE INTO image_favorite(rel_path, created_at) VALUES (?1, ?2)",
-            params![rel_path, now_secs()],
         )?;
-    }
-    for album in snapshot.albums {
-        tx.execute(
+        let mut insert_album = tx.prepare_cached(
             "INSERT OR IGNORE INTO album(id, name, sort_order, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
+        )?;
+        let mut insert_membership = tx.prepare_cached(
+            "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
+             SELECT ?1, ?2, ?3
+             WHERE EXISTS (SELECT 1 FROM album WHERE id = ?1)",
+        )?;
+        for rel_path in snapshot.favorites {
+            insert_favorite.execute(params![rel_path, now])?;
+        }
+        for album in snapshot.albums {
+            insert_album.execute(params![
                 album.id,
                 album.name,
                 album.sort_order,
                 album.created_at,
                 album.updated_at
-            ],
-        )?;
-    }
-    for membership in snapshot.memberships {
-        tx.execute(
-            "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
-             SELECT ?1, ?2, ?3
-             WHERE EXISTS (SELECT 1 FROM album WHERE id = ?1)",
-            params![
+            ])?;
+        }
+        for membership in snapshot.memberships {
+            insert_membership.execute(params![
                 membership.album_id,
                 membership.rel_path,
                 membership.added_at
-            ],
-        )?;
+            ])?;
+        }
     }
     tx.commit()?;
     Ok(())
@@ -1208,13 +1224,15 @@ fn restore_searches(conn: &mut Connection, root: &Path) -> Result<()> {
         return Ok(());
     };
     let tx = conn.transaction()?;
-    for query in snapshot.queries {
-        let params_json = serde_json::to_string(&query.params)?;
-        tx.execute(
+    {
+        let mut insert = tx.prepare_cached(
             "INSERT OR IGNORE INTO saved_query(
                id, name, kind, params_json, color, pinned, sort_order, created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
+        )?;
+        for query in snapshot.queries {
+            let params_json = serde_json::to_string(&query.params)?;
+            insert.execute(params![
                 query.id,
                 query.name,
                 query.kind,
@@ -1224,8 +1242,8 @@ fn restore_searches(conn: &mut Connection, root: &Path) -> Result<()> {
                 query.sort_order,
                 query.created_at,
                 query.updated_at
-            ],
-        )?;
+            ])?;
+        }
     }
     tx.commit()?;
     Ok(())
@@ -1246,6 +1264,11 @@ fn read_snapshot<T: for<'de> Deserialize<'de>>(root: &Path, name: &str) -> Resul
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Ok(existing) = std::fs::read(path) {
+        if existing == bytes {
+            return Ok(());
+        }
+    }
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, bytes)
         .with_context(|| format!("写入组织快照失败: {}", temp.display()))?;

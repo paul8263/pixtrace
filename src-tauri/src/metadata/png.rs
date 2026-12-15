@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -11,6 +11,10 @@ const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
 pub fn parse(path: &Path) -> Result<ImageMetadata> {
     let file = File::open(path).with_context(|| format!("打开 PNG 失败: {}", path.display()))?;
+    let file_len = file
+        .metadata()
+        .with_context(|| format!("读取 PNG 文件信息失败: {}", path.display()))?
+        .len();
     let mut reader = BufReader::with_capacity(64 * 1024, file);
 
     let mut signature = [0u8; 8];
@@ -36,7 +40,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
 
         let is_end = chunk_type == *b"IEND";
         match &chunk_type {
-            b"IHDR" => read_ihdr(&mut reader, length, &mut meta)?,
+            b"IHDR" => read_ihdr(&mut reader, length, file_len, &mut meta)?,
             b"tEXt" | b"zTXt" | b"iTXt" => {
                 if length <= MAX_TEXT_CHUNK {
                     let mut data = vec![0u8; length];
@@ -48,13 +52,13 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
                         meta.texts.push(chunk);
                         meta.add_source("png-text");
                     }
-                } else if skip(&mut reader, length).is_err() {
+                } else if skip(&mut reader, length, file_len).is_err() {
                     meta.truncated = true;
                     break;
                 }
             }
             _ => {
-                if skip(&mut reader, length).is_err() {
+                if skip(&mut reader, length, file_len).is_err() {
                     meta.truncated = true;
                     break;
                 }
@@ -74,7 +78,12 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
     Ok(meta)
 }
 
-fn read_ihdr<R: Read>(reader: &mut R, length: usize, meta: &mut ImageMetadata) -> Result<()> {
+fn read_ihdr<R: Read + Seek>(
+    reader: &mut R,
+    length: usize,
+    file_len: u64,
+    meta: &mut ImageMetadata,
+) -> Result<()> {
     if !(13..=1024).contains(&length) {
         bail!("IHDR 长度异常: {}", length);
     }
@@ -82,7 +91,7 @@ fn read_ihdr<R: Read>(reader: &mut R, length: usize, meta: &mut ImageMetadata) -
     reader.read_exact(&mut data)?;
     meta.width = Some(u32::from_be_bytes(data[0..4].try_into().expect("4 bytes")));
     meta.height = Some(u32::from_be_bytes(data[4..8].try_into().expect("4 bytes")));
-    skip(reader, length - 13)?;
+    skip(reader, length - 13, file_len)?;
     Ok(())
 }
 
@@ -153,14 +162,22 @@ fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
-fn skip<R: Read>(reader: &mut R, length: usize) -> io::Result<()> {
-    let skipped = io::copy(&mut reader.take(length as u64), &mut io::sink())?;
-    if skipped == length as u64 {
-        Ok(())
-    } else {
-        Err(io::Error::new(
+fn skip<R: Read + Seek>(reader: &mut R, length: usize, file_len: u64) -> io::Result<()> {
+    if length == 0 {
+        return Ok(());
+    }
+    let current = reader.stream_position()?;
+    let target = current
+        .checked_add(length as u64)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PNG 数据长度溢出"))?;
+    if target > file_len {
+        // 保持旧的“读到 EOF 后报告截断”行为，但不再实际读取图片数据。
+        reader.seek(SeekFrom::Start(file_len))?;
+        return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "PNG 数据被截断",
-        ))
+        ));
     }
+    reader.seek(SeekFrom::Start(target))?;
+    Ok(())
 }

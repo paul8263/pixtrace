@@ -643,18 +643,18 @@ fn term_rating_stats(conn: &Connection, min_count: u64) -> Result<(Option<f64>, 
 }
 
 pub(crate) fn revision_key(conn: &Connection, root: &Path) -> Result<String> {
-    let (total, max_indexed): (i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
-         FROM image WHERE deleted_at IS NULL",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let (rated, rating_sum, max_updated): (i64, i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(stars), 0), COALESCE(MAX(updated_at), 0)
-         FROM image_rating",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    let (total, max_indexed): (i64, i64) = conn
+        .prepare_cached(
+            "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
+             FROM image WHERE deleted_at IS NULL",
+        )?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (rated, rating_sum, max_updated): (i64, i64, i64) = conn
+        .prepare_cached(
+            "SELECT COUNT(*), COALESCE(SUM(stars), 0), COALESCE(MAX(updated_at), 0)
+             FROM image_rating",
+        )?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     Ok(format!(
         "{}|{total}|{max_indexed}|{rated}|{rating_sum}|{max_updated}",
         root.to_string_lossy()

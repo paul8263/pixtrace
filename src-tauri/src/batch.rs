@@ -291,37 +291,37 @@ fn batch_set_rating_impl(
                     return Ok((applied, Vec::new(), true, Some(UndoAction::Ratings(undo))));
                 }
                 let tx = workspace.db.unchecked_transaction()?;
-                for image in chunk {
-                    let previous: Option<i64> = tx
-                        .query_row(
-                            "SELECT stars FROM image_rating WHERE rel_path = ?1",
-                            [&image.rel_path],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .map_err(string_error)?;
-                    undo.push((
-                        image.rel_path.clone(),
-                        previous.and_then(|value| u8::try_from(value).ok()),
-                    ));
-                    if let Some(stars) = stars {
-                        tx.execute(
-                            "INSERT INTO image_rating(rel_path, stars, updated_at)
+                let now = now_secs();
+                {
+                    let mut select =
+                        tx.prepare_cached("SELECT stars FROM image_rating WHERE rel_path = ?1")?;
+                    let mut upsert = tx.prepare_cached(
+                        "INSERT INTO image_rating(rel_path, stars, updated_at)
                          VALUES (?1, ?2, ?3)
                          ON CONFLICT(rel_path) DO UPDATE SET
                            stars = excluded.stars,
                            updated_at = excluded.updated_at",
-                            params![image.rel_path, stars, now_secs()],
-                        )
-                        .map_err(string_error)?;
-                    } else {
-                        tx.execute(
-                            "DELETE FROM image_rating WHERE rel_path = ?1",
-                            [&image.rel_path],
-                        )
-                        .map_err(string_error)?;
+                    )?;
+                    let mut delete =
+                        tx.prepare_cached("DELETE FROM image_rating WHERE rel_path = ?1")?;
+                    for image in chunk {
+                        let previous: Option<i64> = select
+                            .query_row([&image.rel_path], |row| row.get(0))
+                            .optional()
+                            .map_err(string_error)?;
+                        undo.push((
+                            image.rel_path.clone(),
+                            previous.and_then(|value| u8::try_from(value).ok()),
+                        ));
+                        if let Some(stars) = stars {
+                            upsert
+                                .execute(params![image.rel_path, stars, now])
+                                .map_err(string_error)?;
+                        } else {
+                            delete.execute([&image.rel_path]).map_err(string_error)?;
+                        }
+                        applied += 1;
                     }
-                    applied += 1;
                 }
                 tx.commit().map_err(string_error)?;
                 update_progress(app, "批量评级", images.len() as u64, applied, 0, false);
@@ -352,37 +352,43 @@ fn batch_set_tags_impl(
                     return Ok((applied, Vec::new(), true, Some(UndoAction::Tags(undo))));
                 }
                 let tx = workspace.db.unchecked_transaction()?;
-                let mut previous_statement = tx
-                    .prepare(
-                        "SELECT tag_id FROM image_tag
-                         WHERE rel_path = ?1 ORDER BY tag_id",
-                    )
-                    .map_err(string_error)?;
-                for image in chunk {
-                    let previous = previous_statement
-                        .query_map([&image.rel_path], |row| row.get(0))
-                        .map_err(string_error)?
-                        .collect::<rusqlite::Result<Vec<i64>>>()
-                        .map_err(string_error)?;
-                    undo.push((image.rel_path.clone(), previous));
-                    for tag_id in &remove {
-                        tx.execute(
-                            "DELETE FROM image_tag WHERE rel_path = ?1 AND tag_id = ?2",
-                            params![image.rel_path, tag_id],
+                let now = now_secs();
+                {
+                    let mut previous_statement = tx
+                        .prepare_cached(
+                            "SELECT tag_id FROM image_tag
+                             WHERE rel_path = ?1 ORDER BY tag_id",
                         )
                         .map_err(string_error)?;
-                    }
-                    for tag_id in &add {
-                        tx.execute(
+                    let mut delete = tx
+                        .prepare_cached("DELETE FROM image_tag WHERE rel_path = ?1 AND tag_id = ?2")
+                        .map_err(string_error)?;
+                    let mut insert = tx
+                        .prepare_cached(
                             "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
-                         VALUES (?1, ?2, ?3)",
-                            params![image.rel_path, tag_id, now_secs()],
+                             VALUES (?1, ?2, ?3)",
                         )
                         .map_err(string_error)?;
+                    for image in chunk {
+                        let previous = previous_statement
+                            .query_map([&image.rel_path], |row| row.get(0))
+                            .map_err(string_error)?
+                            .collect::<rusqlite::Result<Vec<i64>>>()
+                            .map_err(string_error)?;
+                        undo.push((image.rel_path.clone(), previous));
+                        for tag_id in &remove {
+                            delete
+                                .execute(params![image.rel_path, tag_id])
+                                .map_err(string_error)?;
+                        }
+                        for tag_id in &add {
+                            insert
+                                .execute(params![image.rel_path, tag_id, now])
+                                .map_err(string_error)?;
+                        }
+                        applied += 1;
                     }
-                    applied += 1;
                 }
-                drop(previous_statement);
                 tx.commit().map_err(string_error)?;
                 update_progress(app, "批量标签", images.len() as u64, applied, 0, false);
             }
@@ -409,32 +415,35 @@ fn batch_set_favorite_impl(
                     return Ok((applied, Vec::new(), true, Some(UndoAction::Favorites(undo))));
                 }
                 let tx = workspace.db.unchecked_transaction()?;
-                for image in chunk {
-                    let previous = tx
-                        .query_row(
-                            "SELECT 1 FROM image_favorite WHERE rel_path = ?1",
-                            [&image.rel_path],
-                            |_| Ok(()),
-                        )
-                        .optional()
-                        .map_err(string_error)?
-                        .is_some();
-                    undo.push((image.rel_path.clone(), previous));
-                    if favorite {
-                        tx.execute(
+                let now = now_secs();
+                {
+                    let mut select = tx
+                        .prepare_cached("SELECT 1 FROM image_favorite WHERE rel_path = ?1")
+                        .map_err(string_error)?;
+                    let mut insert = tx
+                        .prepare_cached(
                             "INSERT OR IGNORE INTO image_favorite(rel_path, created_at)
-                         VALUES (?1, ?2)",
-                            params![image.rel_path, now_secs()],
+                             VALUES (?1, ?2)",
                         )
                         .map_err(string_error)?;
-                    } else {
-                        tx.execute(
-                            "DELETE FROM image_favorite WHERE rel_path = ?1",
-                            [&image.rel_path],
-                        )
-                        .map_err(string_error)?;
+                    let mut delete =
+                        tx.prepare_cached("DELETE FROM image_favorite WHERE rel_path = ?1")?;
+                    for image in chunk {
+                        let previous = select
+                            .query_row([&image.rel_path], |_| Ok(()))
+                            .optional()
+                            .map_err(string_error)?
+                            .is_some();
+                        undo.push((image.rel_path.clone(), previous));
+                        if favorite {
+                            insert
+                                .execute(params![image.rel_path, now])
+                                .map_err(string_error)?;
+                        } else {
+                            delete.execute([&image.rel_path]).map_err(string_error)?;
+                        }
+                        applied += 1;
                     }
-                    applied += 1;
                 }
                 tx.commit().map_err(string_error)?;
                 update_progress(app, "批量收藏", images.len() as u64, applied, 0, false);
@@ -493,35 +502,43 @@ fn batch_album_impl(
                 ));
             }
             let tx = workspace.db.unchecked_transaction()?;
-            for image in chunk {
-                let previous = tx
-                    .query_row(
+            let now = now_secs();
+            {
+                let mut select = tx
+                    .prepare_cached(
                         "SELECT 1 FROM album_image
                          WHERE album_id = ?1 AND rel_path = ?2",
-                        params![album_id, image.rel_path],
-                        |_| Ok(()),
                     )
-                    .optional()
-                    .map_err(string_error)?
-                    .is_some();
-                if add != previous {
-                    undo.push(image.rel_path.clone());
-                }
-                if add {
-                    tx.execute(
+                    .map_err(string_error)?;
+                let mut insert = tx
+                    .prepare_cached(
                         "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
                          VALUES (?1, ?2, ?3)",
-                        params![album_id, image.rel_path, now_secs()],
                     )
                     .map_err(string_error)?;
-                } else {
-                    tx.execute(
-                        "DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2",
-                        params![album_id, image.rel_path],
-                    )
+                let mut delete = tx
+                    .prepare_cached("DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2")
                     .map_err(string_error)?;
+                for image in chunk {
+                    let previous = select
+                        .query_row(params![album_id, image.rel_path], |_| Ok(()))
+                        .optional()
+                        .map_err(string_error)?
+                        .is_some();
+                    if add != previous {
+                        undo.push(image.rel_path.clone());
+                    }
+                    if add {
+                        insert
+                            .execute(params![album_id, image.rel_path, now])
+                            .map_err(string_error)?;
+                    } else {
+                        delete
+                            .execute(params![album_id, image.rel_path])
+                            .map_err(string_error)?;
+                    }
+                    applied += 1;
                 }
-                applied += 1;
             }
             tx.commit().map_err(string_error)?;
             update_progress(app, label, images.len() as u64, applied, 0, false);
@@ -735,7 +752,7 @@ fn resolve_target_images(conn: &Connection, target: &BatchTarget) -> Result<Vec<
              WHERE deleted_at IS NULL AND id IN ({placeholders})
              ORDER BY rel_path"
         );
-        let mut statement = conn.prepare(&sql)?;
+        let mut statement = conn.prepare_cached(&sql)?;
         let rows = statement.query_map(params_from_iter(chunk.iter()), |row| {
             Ok(ImageRef {
                 id: row.get(0)?,
@@ -764,7 +781,7 @@ fn existing_tag_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     }
     let placeholders = placeholders(ids.len());
     let sql = format!("SELECT id FROM tag WHERE id IN ({placeholders})");
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let rows = statement.query_map(params_from_iter(ids.iter()), |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -833,18 +850,23 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
         let applied = match entry.action {
             UndoAction::Ratings(entries) => {
                 let tx = workspace.db.unchecked_transaction()?;
-                for (rel_path, stars) in &entries {
-                    if let Some(stars) = stars {
-                        tx.execute(
-                            "INSERT INTO image_rating(rel_path, stars, updated_at)
-                             VALUES (?1, ?2, ?3)
-                             ON CONFLICT(rel_path) DO UPDATE SET
-                               stars = excluded.stars,
-                               updated_at = excluded.updated_at",
-                            params![rel_path, stars, now_secs()],
-                        )?;
-                    } else {
-                        tx.execute("DELETE FROM image_rating WHERE rel_path = ?1", [rel_path])?;
+                let now = now_secs();
+                {
+                    let mut upsert = tx.prepare_cached(
+                        "INSERT INTO image_rating(rel_path, stars, updated_at)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(rel_path) DO UPDATE SET
+                           stars = excluded.stars,
+                           updated_at = excluded.updated_at",
+                    )?;
+                    let mut delete =
+                        tx.prepare_cached("DELETE FROM image_rating WHERE rel_path = ?1")?;
+                    for (rel_path, stars) in &entries {
+                        if let Some(stars) = stars {
+                            upsert.execute(params![rel_path, stars, now])?;
+                        } else {
+                            delete.execute([rel_path])?;
+                        }
                     }
                 }
                 tx.commit()?;
@@ -855,14 +877,19 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
             }
             UndoAction::Tags(entries) => {
                 let tx = workspace.db.unchecked_transaction()?;
-                for (rel_path, tag_ids) in &entries {
-                    tx.execute("DELETE FROM image_tag WHERE rel_path = ?1", [&rel_path])?;
-                    for tag_id in tag_ids {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
-                             VALUES (?1, ?2, ?3)",
-                            params![rel_path, tag_id, now_secs()],
-                        )?;
+                let now = now_secs();
+                {
+                    let mut delete =
+                        tx.prepare_cached("DELETE FROM image_tag WHERE rel_path = ?1")?;
+                    let mut insert = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO image_tag(rel_path, tag_id, created_at)
+                         VALUES (?1, ?2, ?3)",
+                    )?;
+                    for (rel_path, tag_ids) in &entries {
+                        delete.execute([&rel_path])?;
+                        for tag_id in tag_ids {
+                            insert.execute(params![rel_path, tag_id, now])?;
+                        }
                     }
                 }
                 tx.commit()?;
@@ -871,15 +898,20 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
             }
             UndoAction::Favorites(entries) => {
                 let tx = workspace.db.unchecked_transaction()?;
-                for (rel_path, favorite) in &entries {
-                    if *favorite {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO image_favorite(rel_path, created_at)
-                             VALUES (?1, ?2)",
-                            params![rel_path, now_secs()],
-                        )?;
-                    } else {
-                        tx.execute("DELETE FROM image_favorite WHERE rel_path = ?1", [rel_path])?;
+                let now = now_secs();
+                {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO image_favorite(rel_path, created_at)
+                         VALUES (?1, ?2)",
+                    )?;
+                    let mut delete =
+                        tx.prepare_cached("DELETE FROM image_favorite WHERE rel_path = ?1")?;
+                    for (rel_path, favorite) in &entries {
+                        if *favorite {
+                            insert.execute(params![rel_path, now])?;
+                        } else {
+                            delete.execute([rel_path])?;
+                        }
                     }
                 }
                 tx.commit()?;
@@ -891,11 +923,13 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
                 rel_paths,
             } => {
                 let tx = workspace.db.unchecked_transaction()?;
-                for rel_path in &rel_paths {
-                    tx.execute(
+                {
+                    let mut delete = tx.prepare_cached(
                         "DELETE FROM album_image WHERE album_id = ?1 AND rel_path = ?2",
-                        params![album_id, rel_path],
                     )?;
+                    for rel_path in &rel_paths {
+                        delete.execute(params![album_id, rel_path])?;
+                    }
                 }
                 tx.commit()?;
                 organize::export_collections(&workspace.db, &workspace.root)?;
@@ -906,12 +940,15 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
                 rel_paths,
             } => {
                 let tx = workspace.db.unchecked_transaction()?;
-                for rel_path in &rel_paths {
-                    tx.execute(
+                let now = now_secs();
+                {
+                    let mut insert = tx.prepare_cached(
                         "INSERT OR IGNORE INTO album_image(album_id, rel_path, added_at)
                          VALUES (?1, ?2, ?3)",
-                        params![album_id, rel_path, now_secs()],
                     )?;
+                    for rel_path in &rel_paths {
+                        insert.execute(params![album_id, rel_path, now])?;
+                    }
                 }
                 tx.commit()?;
                 organize::export_collections(&workspace.db, &workspace.root)?;
@@ -993,13 +1030,21 @@ fn undo_trash(root: &Path, conn: &Connection, rel_paths: &[String]) -> Result<u6
 
         if !restored_rels.is_empty() {
             let tx = conn.unchecked_transaction()?;
-            for rel_path in &restored_rels {
-                let row = tx
-                    .query_row(
-                        "SELECT id, search_positive, search_negative, model_name, loras
-                         FROM image WHERE rel_path = ?1",
-                        [rel_path],
-                        |row| {
+            {
+                let mut select = tx.prepare_cached(
+                    "SELECT id, search_positive, search_negative, model_name, loras
+                     FROM image WHERE rel_path = ?1",
+                )?;
+                let mut restore =
+                    tx.prepare_cached("UPDATE image SET deleted_at = NULL WHERE id = ?1")?;
+                let mut delete_fts = tx.prepare_cached("DELETE FROM image_fts WHERE rowid = ?1")?;
+                let mut insert_fts = tx.prepare_cached(
+                    "INSERT INTO image_fts(rowid, positive, negative, model, loras)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                for rel_path in &restored_rels {
+                    let row = select
+                        .query_row([rel_path], |row| {
                             Ok((
                                 row.get::<_, i64>(0)?,
                                 row.get::<_, Option<String>>(1)?,
@@ -1007,19 +1052,15 @@ fn undo_trash(root: &Path, conn: &Connection, rel_paths: &[String]) -> Result<u6
                                 row.get::<_, Option<String>>(3)?,
                                 row.get::<_, Option<String>>(4)?,
                             ))
-                        },
-                    )
-                    .optional()?;
-                let Some((id, positive, negative, model, loras)) = row else {
-                    continue;
-                };
-                tx.execute("UPDATE image SET deleted_at = NULL WHERE id = ?1", [id])?;
-                tx.execute("DELETE FROM image_fts WHERE rowid = ?1", [id])?;
-                tx.execute(
-                    "INSERT INTO image_fts(rowid, positive, negative, model, loras)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, positive, negative, model, loras],
-                )?;
+                        })
+                        .optional()?;
+                    let Some((id, positive, negative, model, loras)) = row else {
+                        continue;
+                    };
+                    restore.execute([id])?;
+                    delete_fts.execute([id])?;
+                    insert_fts.execute(params![id, positive, negative, model, loras])?;
+                }
             }
             tx.commit()?;
         }
@@ -1080,14 +1121,21 @@ fn batch_delete_impl(
             if !deleted.is_empty() {
                 let tx = workspace.db.unchecked_transaction()?;
                 let now = now_secs();
-                for image in &deleted {
-                    tx.execute(
-                        "UPDATE image SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
-                        params![now, image.id],
-                    )
-                    .map_err(string_error)?;
-                    tx.execute("DELETE FROM image_fts WHERE rowid = ?1", [image.id])
+                {
+                    let mut update = tx
+                        .prepare_cached(
+                            "UPDATE image SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                        )
                         .map_err(string_error)?;
+                    let mut delete_fts = tx
+                        .prepare_cached("DELETE FROM image_fts WHERE rowid = ?1")
+                        .map_err(string_error)?;
+                    for image in &deleted {
+                        update
+                            .execute(params![now, image.id])
+                            .map_err(string_error)?;
+                        delete_fts.execute([image.id]).map_err(string_error)?;
+                    }
                 }
                 tx.commit().map_err(string_error)?;
             }

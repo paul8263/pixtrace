@@ -466,8 +466,8 @@ fn flush_fingerprints(
     }
     let tx = workspace.db.unchecked_transaction()?;
     let now = now_secs();
-    for (rel_path, content_hash, dhash, mtime_ns, file_size) in batch.drain(..) {
-        tx.execute(
+    {
+        let mut statement = tx.prepare_cached(
             "INSERT INTO image_fingerprint(
                rel_path, content_hash, dhash, hash_version,
                hashed_mtime_ns, hashed_size, computed_at
@@ -479,7 +479,9 @@ fn flush_fingerprints(
                hashed_mtime_ns = excluded.hashed_mtime_ns,
                hashed_size = excluded.hashed_size,
                computed_at = excluded.computed_at",
-            params![
+        )?;
+        for (rel_path, content_hash, dhash, mtime_ns, file_size) in batch.drain(..) {
+            statement.execute(params![
                 rel_path,
                 content_hash,
                 dhash,
@@ -487,8 +489,8 @@ fn flush_fingerprints(
                 mtime_ns,
                 file_size,
                 now
-            ],
-        )?;
+            ])?;
+        }
     }
     tx.commit()?;
     state.fingerprint.bump_revision();

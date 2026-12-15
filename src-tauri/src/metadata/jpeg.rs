@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -10,6 +10,10 @@ const XMP_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 
 pub fn parse(path: &Path) -> Result<ImageMetadata> {
     let file = File::open(path).with_context(|| format!("打开 JPEG 失败: {}", path.display()))?;
+    let file_len = file
+        .metadata()
+        .with_context(|| format!("读取 JPEG 文件信息失败: {}", path.display()))?
+        .len();
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut signature = [0u8; 2];
     reader.read_exact(&mut signature)?;
@@ -52,7 +56,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
         match marker {
             0xe1 => {
                 if payload_len > MAX_TEXT_CHUNK {
-                    if skip(&mut reader, payload_len).is_err() {
+                    if skip(&mut reader, payload_len, file_len).is_err() {
                         meta.truncated = true;
                     }
                     continue;
@@ -66,7 +70,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
             }
             0xfe => {
                 if payload_len > MAX_TEXT_CHUNK {
-                    if skip(&mut reader, payload_len).is_err() {
+                    if skip(&mut reader, payload_len, file_len).is_err() {
                         meta.truncated = true;
                     }
                     continue;
@@ -83,7 +87,7 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
             }
             0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
                 if payload_len < 5 {
-                    if skip(&mut reader, payload_len).is_err() {
+                    if skip(&mut reader, payload_len, file_len).is_err() {
                         meta.truncated = true;
                     }
                     continue;
@@ -99,13 +103,13 @@ pub fn parse(path: &Path) -> Result<ImageMetadata> {
                     meta.width = Some(width as u32);
                     meta.height = Some(height as u32);
                 }
-                if skip(&mut reader, payload_len - 5).is_err() {
+                if skip(&mut reader, payload_len - 5, file_len).is_err() {
                     meta.truncated = true;
                     break;
                 }
             }
             _ => {
-                if skip(&mut reader, payload_len).is_err() {
+                if skip(&mut reader, payload_len, file_len).is_err() {
                     meta.truncated = true;
                     break;
                 }
@@ -169,16 +173,23 @@ fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
-fn skip<R: Read>(reader: &mut R, length: usize) -> io::Result<()> {
-    let skipped = io::copy(&mut reader.take(length as u64), &mut io::sink())?;
-    if skipped == length as u64 {
-        Ok(())
-    } else {
-        Err(io::Error::new(
+fn skip<R: Read + Seek>(reader: &mut R, length: usize, file_len: u64) -> io::Result<()> {
+    if length == 0 {
+        return Ok(());
+    }
+    let current = reader.stream_position()?;
+    let target = current
+        .checked_add(length as u64)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "JPEG 数据长度溢出"))?;
+    if target > file_len {
+        reader.seek(SeekFrom::Start(file_len))?;
+        return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "JPEG 数据被截断",
-        ))
+        ));
     }
+    reader.seek(SeekFrom::Start(target))?;
+    Ok(())
 }
 
 #[cfg(test)]

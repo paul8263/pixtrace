@@ -173,3 +173,217 @@ fn incremental_scan_handles_100_added_modified_and_deleted_files() {
         .unwrap();
     assert_eq!(untouched, 100);
 }
+
+fn setup_scan(dir: &tempfile::TempDir) -> rusqlite::Connection {
+    let db_path = dir.path().join(".pixtrace").join("index.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let mut conn = db::open(&db_path).unwrap();
+    scanner::scan(dir.path(), &mut conn).unwrap();
+    conn.execute("UPDATE image SET parse_status = 'ok'", [])
+        .unwrap();
+    conn
+}
+
+#[test]
+fn incremental_scan_only_touches_reported_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"a").unwrap();
+    std::fs::write(dir.path().join("b.png"), b"b").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    std::fs::write(dir.path().join("a.png"), b"changed").unwrap();
+    let summary = scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("a.png")]).unwrap();
+
+    assert_eq!(summary.image_count, 2);
+    assert_eq!(summary.changed, 1);
+    assert_eq!(summary.deleted, 0);
+    let status = |rel_path: &str| -> String {
+        conn.query_row(
+            "SELECT parse_status FROM image WHERE rel_path = ?1",
+            [rel_path],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(status("a.png"), "pending");
+    assert_eq!(status("b.png"), "ok");
+}
+
+#[test]
+fn incremental_scan_reports_no_changes_for_unchanged_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"a").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    let summary = scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("a.png")]).unwrap();
+
+    assert_eq!(summary.image_count, 1);
+    assert_eq!(summary.changed, 0);
+    assert_eq!(summary.deleted, 0);
+}
+
+#[test]
+fn incremental_scan_adds_new_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = setup_scan(&dir);
+    std::fs::create_dir_all(dir.path().join("new")).unwrap();
+    std::fs::write(dir.path().join("new").join("a.png"), b"a").unwrap();
+    std::fs::write(dir.path().join("new").join("b.png"), b"b").unwrap();
+
+    let summary = scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("new")]).unwrap();
+
+    assert_eq!(summary.image_count, 2);
+    assert_eq!(summary.changed, 2);
+    assert_eq!(summary.deleted, 0);
+}
+
+#[test]
+fn incremental_scan_marks_deleted_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested").join("a.png"), b"a").unwrap();
+    std::fs::write(dir.path().join("nested").join("b.png"), b"b").unwrap();
+    std::fs::write(dir.path().join("top.png"), b"t").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    std::fs::remove_dir_all(dir.path().join("nested")).unwrap();
+    let summary = scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("nested")]).unwrap();
+
+    assert_eq!(summary.image_count, 1);
+    assert_eq!(summary.changed, 0);
+    assert_eq!(summary.deleted, 2);
+    let deleted: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM image
+             WHERE deleted_at IS NOT NULL AND rel_path LIKE 'nested/%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(deleted, 2);
+}
+
+#[test]
+fn incremental_scan_handles_directory_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("old")).unwrap();
+    std::fs::write(dir.path().join("old").join("a.png"), b"a").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    std::fs::rename(dir.path().join("old"), dir.path().join("new")).unwrap();
+    let summary = scanner::scan_paths(
+        dir.path(),
+        &mut conn,
+        &[dir.path().join("old"), dir.path().join("new")],
+    )
+    .unwrap();
+
+    assert_eq!(summary.image_count, 1);
+    assert_eq!(summary.changed, 1);
+    assert_eq!(summary.deleted, 1);
+    let rel_path: String = conn
+        .query_row(
+            "SELECT rel_path FROM image WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rel_path, "new/a.png");
+}
+
+#[test]
+fn incremental_scan_restores_deleted_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"a").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    std::fs::remove_file(dir.path().join("a.png")).unwrap();
+    scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("a.png")]).unwrap();
+    std::fs::write(dir.path().join("a.png"), b"restored").unwrap();
+
+    let summary = scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("a.png")]).unwrap();
+    assert_eq!(summary.image_count, 1);
+    assert_eq!(summary.changed, 1);
+    let (status, deleted_at): (String, Option<i64>) = conn
+        .query_row(
+            "SELECT parse_status, deleted_at FROM image WHERE rel_path = 'a.png'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "pending");
+    assert!(deleted_at.is_none());
+}
+
+#[test]
+fn incremental_scan_reconciles_directory_subtree() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested").join("a.png"), b"a").unwrap();
+    std::fs::write(dir.path().join("nested").join("b.png"), b"b").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    // 只收到目录事件时，目录内漏掉的删除也要被对账掉。
+    std::fs::remove_file(dir.path().join("nested").join("b.png")).unwrap();
+    let summary = scanner::scan_paths(dir.path(), &mut conn, &[dir.path().join("nested")]).unwrap();
+    assert_eq!(summary.image_count, 1);
+    assert_eq!(summary.deleted, 1);
+    let rel_path: String = conn
+        .query_row(
+            "SELECT rel_path FROM image WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rel_path, "nested/a.png");
+}
+
+#[test]
+fn incremental_scan_reconciles_recreated_directory_in_any_event_order() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested").join("a.png"), b"a").unwrap();
+    let mut conn = setup_scan(&dir);
+
+    std::fs::remove_dir_all(dir.path().join("nested")).unwrap();
+    std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested").join("b.png"), b"b").unwrap();
+
+    // 文件事件先到、目录事件后到，也不能把刚恢复的 b.png 删掉。
+    let summary = scanner::scan_paths(
+        dir.path(),
+        &mut conn,
+        &[
+            dir.path().join("nested").join("b.png"),
+            dir.path().join("nested"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(summary.image_count, 1);
+    assert_eq!(summary.deleted, 1);
+    let rel_path: String = conn
+        .query_row(
+            "SELECT rel_path FROM image WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rel_path, "nested/b.png");
+}
+
+#[test]
+fn relative_event_paths_are_workspace_relative() {
+    let root = std::path::Path::new(r"C:\workspace");
+    assert_eq!(
+        scanner::relative_event_path(root, std::path::Path::new(r"C:\workspace\nested\a.png")),
+        Some("nested/a.png".to_string())
+    );
+    assert_eq!(
+        scanner::relative_event_path(root, std::path::Path::new(r"C:\workspace")),
+        Some(String::new())
+    );
+    assert_eq!(
+        scanner::relative_event_path(root, std::path::Path::new(r"C:\workspace2\a.png")),
+        None
+    );
+}

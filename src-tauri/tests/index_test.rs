@@ -111,3 +111,77 @@ fn parses_and_writes_image_index_rows() {
     let json = String::from_utf8(writer::decompress(&asset).unwrap()).unwrap();
     assert!(json.contains("KSampler"));
 }
+
+#[test]
+fn writes_multiple_images_in_one_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(".pixtrace").join("index.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let mut conn = db::open(&db_path).unwrap();
+    for (index, rel_path) in ["a.png", "b.png"].iter().enumerate() {
+        conn.execute(
+            "INSERT INTO image(rel_path, file_size, mtime_ns, format, parse_status)
+             VALUES (?1, 1, ?2, 'png', 'pending')",
+            rusqlite::params![rel_path, index as i64],
+        )
+        .unwrap();
+    }
+
+    let items: Vec<writer::ParsedImage> = ["a.png", "b.png"]
+        .iter()
+        .enumerate()
+        .map(|(index, rel_path)| {
+            let id: i64 = conn
+                .query_row(
+                    "SELECT id FROM image WHERE rel_path = ?1",
+                    [rel_path],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            writer::ParsedImage {
+                id,
+                width: Some(512),
+                height: Some(512),
+                status: prompt::ParseStatus::Ok.as_str(),
+                parse_error: None,
+                extracted: prompt::Extracted {
+                    positive: Some(format!("masterpiece, image {index}")),
+                    negative: Some("lowres".to_string()),
+                    model: Some("sdxl".to_string()),
+                    sampler: Some("euler".to_string()),
+                    steps: Some(24),
+                    cfg: Some(7.0),
+                    seed: Some(index as i64),
+                    width: Some(512),
+                    height: Some(512),
+                    status: prompt::ParseStatus::Ok,
+                    ..prompt::Extracted::default()
+                },
+                prompt_json: None,
+                workflow_json: None,
+                raw_text: None,
+                metadata_source: Some("png-text".to_string()),
+                indexed_at: 1,
+            }
+        })
+        .collect();
+
+    writer::write_batch(&mut conn, &items).unwrap();
+
+    let indexed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM image WHERE parse_status = 'ok'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let matches: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM image_fts WHERE image_fts MATCH 'masterpiece'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexed, 2);
+    assert_eq!(matches, 2);
+}
