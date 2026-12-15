@@ -97,6 +97,7 @@ pub struct StatsService {
     cached_overview: Mutex<Option<(String, StatsOverview)>>,
     cached_filter_facets: Mutex<Option<(String, crate::index::query::FilterFacets)>>,
     cached_rating_counts: Mutex<Option<(String, crate::index::query::RatingCounts)>>,
+    cached_group_total: Mutex<Option<(String, u64)>>,
 }
 
 impl StatsService {
@@ -153,6 +154,20 @@ impl StatsService {
     pub(crate) fn set_rating_counts(&self, key: String, counts: crate::index::query::RatingCounts) {
         if let Ok(mut cache) = self.cached_rating_counts.lock() {
             *cache = Some((key, counts));
+        }
+    }
+
+    pub(crate) fn get_group_total(&self, key: &str) -> Option<u64> {
+        let cache = self.cached_group_total.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|(cached_key, _)| cached_key == key)
+            .map(|(_, total)| *total)
+    }
+
+    pub(crate) fn set_group_total(&self, key: String, total: u64) {
+        if let Ok(mut cache) = self.cached_group_total.lock() {
+            *cache = Some((key, total));
         }
     }
 }
@@ -656,13 +671,18 @@ pub(crate) fn revision_key(root: &Path) -> String {
     format!("{}|{}", root.to_string_lossy(), crate::revision::current())
 }
 
-/// 与评级无关的筛选项 key：评级变化不会让它失效。
-pub(crate) fn filter_facets_key(root: &Path) -> String {
+/// 只随图片集合/索引内容变化的 key。
+pub(crate) fn image_revision_key(root: &Path) -> String {
     format!(
         "{}|{}",
         root.to_string_lossy(),
         crate::revision::image_revision()
     )
+}
+
+/// 与评级无关的筛选项 key：评级变化不会让它失效。
+pub(crate) fn filter_facets_key(root: &Path) -> String {
+    image_revision_key(root)
 }
 
 /// 评级计数 key：图片集合或评级变化都会让它失效。
@@ -673,6 +693,10 @@ pub(crate) fn filter_ratings_key(root: &Path) -> String {
         crate::revision::image_revision(),
         crate::revision::rating_revision()
     )
+}
+
+pub(crate) fn groups_total_key(root: &Path, multi_seed: bool) -> String {
+    format!("{}|{multi_seed}", image_revision_key(root))
 }
 
 fn cache_key(
@@ -893,5 +917,16 @@ mod tests {
         crate::revision::bump_image();
         assert_ne!(filter_facets_key(root), facets_after_rating);
         assert_ne!(filter_ratings_key(root), ratings_before);
+    }
+
+    #[test]
+    fn group_total_key_tracks_image_revision_and_mode() {
+        let _guard = REVISION_TEST_LOCK.lock().unwrap();
+        let root = Path::new("workspace");
+        let all_before = groups_total_key(root, false);
+        assert_ne!(all_before, groups_total_key(root, true));
+
+        crate::revision::bump_image();
+        assert_ne!(groups_total_key(root, false), all_before);
     }
 }

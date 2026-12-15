@@ -26,6 +26,7 @@ pub struct Vocabulary {
 #[derive(Default)]
 pub struct WordCloudService {
     cache: Mutex<Option<(String, Arc<Vocabulary>)>>,
+    build_lock: Mutex<()>,
 }
 
 impl WordCloudService {
@@ -35,6 +36,18 @@ impl WordCloudService {
 
     /// 词表只在索引/图片集合变化时重建；输入补全和词云共用同一份。
     pub fn vocabulary(&self, conn: &Connection, revision: &str) -> anyhow::Result<Arc<Vocabulary>> {
+        if let Ok(cache) = self.cache.lock() {
+            if let Some((cached_revision, vocab)) = cache.as_ref() {
+                if cached_revision == revision {
+                    return Ok(vocab.clone());
+                }
+            }
+        }
+        // 并发请求同一 revision 时只构建一次；后到的请求复用结果。
+        let _build_guard = self
+            .build_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("词表构建锁已损坏"))?;
         if let Ok(cache) = self.cache.lock() {
             if let Some((cached_revision, vocab)) = cache.as_ref() {
                 if cached_revision == revision {
@@ -106,7 +119,10 @@ pub fn build_vocabulary(conn: &Connection) -> anyhow::Result<Vocabulary> {
     let mut positive: HashMap<String, u64> = HashMap::new();
     let mut max: HashMap<String, u64> = HashMap::new();
     {
-        let mut statement = conn.prepare("SELECT term, col, doc FROM temp.image_fts_vocab_all")?;
+        let mut statement = conn.prepare(
+            "SELECT term, col, doc FROM temp.image_fts_vocab_all
+             WHERE col IN ('positive', 'negative')",
+        )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,

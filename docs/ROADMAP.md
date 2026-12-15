@@ -22,7 +22,7 @@
 2. ✅ **检索表达力**：模型、采样器、LoRA、种子、步数、CFG、分辨率等数据已经入库，但检索与筛选入口不足。
 3. ✅ **资产整理与复用**：标签、收藏、相册、智能相册、批量操作与撤销、统计洞察和相似检测均已补齐。
 
-性能优化集中在几个明确的 O(n) 热点：评级快照全量落盘、缩略图缓存全目录清理、搜索中的相关子查询、单线程索引、监听后全量扫描。这些都不需要架构重写，但会直接影响大规模目录下的手感。
+性能优化集中在几个明确的 O(n) 热点：评级快照全量落盘、缩略图缓存全目录清理、搜索中的相关子查询、单线程索引、监听后全量扫描。评级快照、缩略图 LRU、相关子查询、并行索引和监听增量对账已经落地；仍待处理的是缩略图有损编码/分级预览、FTS 存储格式、评级快照 journal、扫描器 `scan_paths` 超大目录事件的长事务，以及前端测试与类型生成。
 
 ---
 
@@ -358,6 +358,10 @@ match format {
 | 分页重复 COUNT + OFFSET | `query.rs:205` | 缓存 total；深页改 keyset 分页 | 深页不再随 offset 变慢 | ◐ |
 | 全选加载全部 ID | `query.rs:184` | 批量操作按查询条件下推服务端 | 避免前端持有十万级 ID | ✅ |
 | 筛选选项全表扫描 | `query.rs:256` | `index:changed` 后缓存或维护计数表 | 打开筛选器不再全表聚合 | ✅ |
+| COUNT 查询多余评级 JOIN | `query.rs:218` | COUNT 仅在评级筛选时 join `image_rating` | 大结果集 COUNT 更快 | ✅ |
+| 修订号全表聚合 | `stats.rs:645` | 内存 image/rating revision，缓存检查 O(1) | 补全/统计/筛选不再全表聚合 | ✅ |
+| 分组/重复项 total 重复计算 | `groups.rs:89`、`fingerprint.rs:624` | 按 revision 缓存 total，翻页只查当页 | “加载更多”不再每次 GROUP BY | ✅ |
+| 批量旧状态逐条查询 | `batch.rs:289` | 每 500 条预取旧评级/标签/收藏/相册 | 批量操作 SQL 约减半 | ✅ |
 | FTS 权重与存储 | `query.rs:217`、`db.rs` schema | positive 高权重、negative 低权重；评估 contentless FTS | 检索更符合直觉，索引更小 | ◐ |
 
 **实现说明**
@@ -366,6 +370,11 @@ match format {
 - keyset 分页已覆盖路径、最新和评级排序；相关度排序仍保留 offset，因为 BM25 排序本身需要计算全部匹配行，收益有限。
 - 前端虚拟网格增加页码 cursor 缓存：顺序翻页走 keyset，直接跳页时用 offset 兜底，加载后继续使用 cursor。
 - 筛选选项和统计总览使用只读连接池与 revision 缓存；索引或评级变化后自动失效。
+- 筛选选项已拆成 `FilterFacets`（模型/采样器/LoRA/格式/解析状态）与 `RatingCounts`（未评级/星级计数）两个缓存；评级变化只重算计数，不再重扫静态 facets。
+- 图片与评级使用独立 revision：`bump_image` / `bump_rating`，统计、词表和筛选项按依赖关系失效。
+- 搜索 COUNT 在无评级筛选时不再 join `image_rating`；20k 行基准约节省 60% 以上。
+- 提示词分组与重复项 total 按 revision 缓存；翻页只查当页。
+- 批量评级/标签/收藏/相册按 500 条 chunk 预取旧状态，避免逐条查询。
 - 导出清单改为服务端 `BatchTarget` 解析；联系表在 2–24 张范围内才解析 ID，避免全选时拉取全量 ID。
 - FTS 已使用列权重：正面 5、负面 1、模型 2、LoRA 2；contentless FTS 仍作为独立评估项，未贸然切换存储格式。
 
@@ -377,22 +386,32 @@ match format {
 | 协议 handler 同步生成 | `thumbs.rs:49` | 有界线程池 + 同 key single-flight | 滚动时后端不堆积 | ✅ |
 | LRU 清理成本 | `thumbs.rs:182` | 异步低频清理、DB access 表或内存 LRU | 避免全目录 stat 峰值 | ✅ |
 | 每次命中写 mtime | `thumbs.rs:195` | 采样更新或 DB last_access | 减少高频写 I/O | ✅ |
+| 缩略图命中重复 stat | `thumbs.rs:389` | 一次 metadata 复用于 LRU 与 touch | 滚动时每张少 2 次 stat | ✅ |
 | 根目录重复 canonicalize | `protocol.rs:135` | 缓存 canonical root | 每张图少一次文件系统调用 | ✅ |
 | 原图整文件读入 | `protocol.rs:36` | 流式响应 + 分级预览 | 降低超大图内存峰值 | — |
 
-### — 5.3 索引与监听
+### ◐ 5.3 索引与监听
 
 | 优化项 | 证据 | 做法 | 收益 | 状态 |
 | --- | --- | --- | --- | --- |
-| 索引解析单线程 | `indexer.rs:144` | 有界工作池并行解析，单写连接批量提交 | 大图/大 JSON 目录吞吐提升 | — |
-| 监听触发全量扫描 | `watcher.rs` → `commands.rs:948` | 受影响路径增量对账 | 生成高峰期减少重复遍历 | — |
+| 索引解析单线程 | `indexer.rs:144` | 有界工作池并行解析，单写连接批量提交 | 大图/大 JSON 目录吞吐提升 | ✅ |
+| 监听触发全量扫描 | `watcher.rs` → `commands.rs:948` | 受影响路径增量对账 | 生成高峰期减少重复遍历 | ✅ |
+| 扫描器长写事务 | `scanner.rs:40` | 遍历阶段不持写事务，变更/删除按 1000 条分批提交 | 扫描期间评级/批量操作不被长锁阻塞 | ◐ |
 | 扫描器全量 HashMap | `scanner.rs` | 百万级再考虑分页/并行 | 当前容量下非瓶颈，记录备查 | — |
+
+**实现说明**
+
+- 解析工作池已并行化；每批解析完成后由单写连接提交。
+- 监听器按事件路径增量对账；目录事件对账子树，事件溢出、notify 错误或增量失败时回退全量扫描。
+- 全量扫描改为遍历不持写事务、分批提交；`scan_paths` 仍是单个事件批次事务，超大目录事件仍有长事务边界。
+- 提示词提取改为借用的 `&str`，不再为 workflow/parameters 等字段预克隆大字符串。
 
 ### ✅ 5.4 评级快照
 
 原实现每次 `set_rating` / `clear_rating` 都全量序列化 `ratings.json`。现已改为约 2 秒防抖，切换工作目录或退出时强制 flush，并将评级命令移到后台线程；journal + 定期压缩仍待评估。
 
 - [x] 改为 2–5 秒防抖落盘，退出或切换目录时强制 flush。
+- [x] 快照内容未变化时跳过恢复与写入；组织快照同样跳过未变化文件。
 - [ ] 或追加 journal + 定期压缩。
 - [x] `set_rating` 改为 async / `spawn_blocking`，避免同步命令占用主线程。
 
@@ -402,6 +421,9 @@ match format {
 - [ ] Rust / TS 类型目前手写两套（`src/api/backend.ts`），引入 `tauri-specta` 或从 Rust 生成类型，减少漂移。
 - [ ] 拆分大文件：`src/stores/library.ts`（739 行）、`commands.rs`（1107 行）、`prompt/mod.rs`（927 行）。
 - [x] 同步 Tauri 命令默认在主线程执行，`search_images` / `get_filter_options` / `set_rating` 建议统一 `spawn_blocking` 并实测主线程占用。
+- [x] `get_cache_stats` / `clear_cache` / `cancel_indexing` / `get_workspace_state` 也迁移到 `spawn_blocking`。
+- [x] 单张评级不再触发筛选选项全量刷新；批量评级仍通过刷新保证一致性。
+- [x] 详情与对比覆盖层改为异步组件，减小首屏主 chunk。
 - [ ] IPC 错误目前是 `Result<T, String>`，增加错误码或结构化错误，前端可区分文件损坏、权限、锁冲突。
 - [ ] 设置项扩展：主题（当前只跟随 `prefers-color-scheme`，`src/style.css:26`）、语言、默认排序、删除确认、排除目录/扩展名、启动时自动打开上次目录。
 
@@ -409,6 +431,7 @@ match format {
 
 - [ ] CI 增加前端测试、`cargo audit` / `npm audit`，发布流程加入签名。
 - [ ] 版本号在 `package.json`、`Cargo.toml`、`tauri.conf.json` 三处重复，改为单一来源并脚本同步。
+- [x] release profile 开启 `thin` LTO、`codegen-units = 1` 与 `strip`，降低运行时开销和二进制体积。
 - [ ] 安装版接入 `tauri-plugin-updater`；便携版保持手动替换。
 - [ ] 打开工作区前执行 `PRAGMA quick_check`，损坏时自动备份并重建。
 - [ ] 应用内“诊断 / 日志”查看器，便于用户反馈。

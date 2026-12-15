@@ -86,6 +86,7 @@ pub struct FingerprintService {
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     revision: Arc<AtomicU64>,
     similar_cache: SimilarGroupCache,
+    summary_cache: Mutex<Option<(String, FingerprintSummary)>>,
 }
 
 impl FingerprintService {
@@ -95,6 +96,26 @@ impl FingerprintService {
 
     fn revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
+    }
+
+    fn summary_key(&self) -> String {
+        format!("{}|{}", self.revision(), crate::revision::image_revision())
+    }
+
+    pub fn summary_cached(&self, conn: &Connection) -> Result<FingerprintSummary> {
+        let key = self.summary_key();
+        if let Ok(cache) = self.summary_cache.lock() {
+            if let Some((cached_key, summary)) = cache.as_ref() {
+                if cached_key == &key {
+                    return Ok(summary.clone());
+                }
+            }
+        }
+        let summary = summary(conn)?;
+        if let Ok(mut cache) = self.summary_cache.lock() {
+            *cache = Some((key, summary.clone()));
+        }
+        Ok(summary)
     }
 
     fn similar_groups_cached(
@@ -184,7 +205,7 @@ pub async fn get_fingerprint_summary(app: AppHandle) -> Result<FingerprintSummar
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let running = state.fingerprint.progress().running;
-        match state.with_read_opt(|conn, _| summary(conn)) {
+        match state.with_read_opt(|conn, _| state.fingerprint.summary_cached(conn)) {
             Ok(Some(summary)) => Ok(FingerprintSummary { running, ..summary }),
             Ok(None) => Ok(FingerprintSummary {
                 running,
@@ -206,10 +227,12 @@ pub async fn list_exact_duplicate_groups(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         match state.with_read_opt(|conn, _| {
-            exact_groups(
+            let total = state.fingerprint.summary_cached(conn)?.exact_groups;
+            exact_groups_with_total(
                 conn,
                 offset.unwrap_or(0) as usize,
                 limit.unwrap_or(20) as usize,
+                total,
             )
         }) {
             Ok(Some(page)) => Ok(page),
@@ -266,10 +289,12 @@ pub async fn list_prompt_variant_groups(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         match state.with_read_opt(|conn, _| {
-            variant_groups(
+            let total = state.fingerprint.summary_cached(conn)?.variant_groups;
+            variant_groups_with_total(
                 conn,
                 offset.unwrap_or(0) as usize,
                 limit.unwrap_or(20) as usize,
+                total,
             )
         }) {
             Ok(Some(page)) => Ok(page),
@@ -621,8 +646,14 @@ fn summary(conn: &Connection) -> Result<FingerprintSummary> {
     })
 }
 
+#[cfg(test)]
 fn exact_groups(conn: &Connection, offset: usize, limit: usize) -> Result<DuplicatePage> {
-    let limit = limit.clamp(1, 100);
+    let total = exact_total(conn)?;
+    exact_groups_with_total(conn, offset, limit, total)
+}
+
+#[cfg(test)]
+fn exact_total(conn: &Connection) -> Result<u64> {
     let total: i64 = conn.query_row(
         "SELECT COUNT(*) FROM (
            SELECT f.content_hash
@@ -635,6 +666,16 @@ fn exact_groups(conn: &Connection, offset: usize, limit: usize) -> Result<Duplic
         [],
         |row| row.get(0),
     )?;
+    Ok(total.max(0) as u64)
+}
+
+fn exact_groups_with_total(
+    conn: &Connection,
+    offset: usize,
+    limit: usize,
+    total: u64,
+) -> Result<DuplicatePage> {
+    let limit = limit.clamp(1, 100);
     let mut statement = conn.prepare(
         "SELECT f.content_hash
          FROM image_fingerprint f
@@ -660,7 +701,7 @@ fn exact_groups(conn: &Connection, offset: usize, limit: usize) -> Result<Duplic
     }
     Ok(DuplicatePage {
         items: groups,
-        total: total.max(0) as u64,
+        total,
     })
 }
 
@@ -751,18 +792,13 @@ fn compute_similar_groups(conn: &Connection, threshold: u32) -> Result<Vec<Dupli
     Ok(groups)
 }
 
-fn variant_groups(conn: &Connection, offset: usize, limit: usize) -> Result<DuplicatePage> {
+fn variant_groups_with_total(
+    conn: &Connection,
+    offset: usize,
+    limit: usize,
+    total: u64,
+) -> Result<DuplicatePage> {
     let limit = limit.clamp(1, 100);
-    let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (
-           SELECT prompt_hash FROM image
-           WHERE deleted_at IS NULL AND prompt_hash IS NOT NULL AND seed IS NOT NULL
-           GROUP BY prompt_hash
-           HAVING COUNT(DISTINCT seed) > 1
-         )",
-        [],
-        |row| row.get(0),
-    )?;
     let mut statement = conn.prepare(
         "SELECT prompt_hash
          FROM image
@@ -786,7 +822,7 @@ fn variant_groups(conn: &Connection, offset: usize, limit: usize) -> Result<Dupl
     }
     Ok(DuplicatePage {
         items: groups,
-        total: total.max(0) as u64,
+        total,
     })
 }
 
@@ -799,10 +835,10 @@ fn find_similar(
     let source: Option<(u64, DuplicateItem)> = conn
         .query_row(
             "SELECT f.dhash, i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
-                    (SELECT stars FROM image_rating WHERE rel_path = i.rel_path),
-                    i.model_name, i.parse_status
+                    r.stars, i.model_name, i.parse_status
              FROM image_fingerprint f
              JOIN image i ON i.rel_path = f.rel_path AND i.deleted_at IS NULL
+             LEFT JOIN image_rating r ON r.rel_path = i.rel_path
              WHERE i.id = ?1 AND f.dhash IS NOT NULL",
             [image_id],
             |row| {
@@ -860,12 +896,12 @@ fn load_items(
 ) -> Result<Vec<DuplicateItem>> {
     let sql = format!(
         "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
-                (SELECT stars FROM image_rating WHERE rel_path = i.rel_path),
-                i.model_name, i.parse_status, f.dhash
+                r.stars, i.model_name, i.parse_status, f.dhash
          FROM image i
          JOIN image_fingerprint f ON f.rel_path = i.rel_path
+         LEFT JOIN image_rating r ON r.rel_path = i.rel_path
          WHERE i.deleted_at IS NULL AND {condition}
-         ORDER BY (SELECT COALESCE(stars, 0) FROM image_rating WHERE rel_path = i.rel_path) DESC,
+         ORDER BY COALESCE(r.stars, 0) DESC,
                   (COALESCE(i.width, 0) * COALESCE(i.height, 0)) DESC,
                   i.file_size DESC, i.mtime_ns DESC
          LIMIT ?2"
@@ -933,10 +969,10 @@ struct SimilarCandidate {
 fn load_similar_candidates(conn: &Connection) -> Result<Vec<SimilarCandidate>> {
     let mut statement = conn.prepare(
         "SELECT i.id, i.rel_path, i.file_size, i.mtime_ns, i.width, i.height,
-                (SELECT stars FROM image_rating WHERE rel_path = i.rel_path),
-                i.model_name, i.parse_status, f.dhash
+                r.stars, i.model_name, i.parse_status, f.dhash
          FROM image i
          JOIN image_fingerprint f ON f.rel_path = i.rel_path
+         LEFT JOIN image_rating r ON r.rel_path = i.rel_path
          WHERE i.deleted_at IS NULL AND f.dhash IS NOT NULL",
     )?;
     let rows = statement.query_map([], |row| {

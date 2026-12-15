@@ -351,7 +351,16 @@ fn recent_infos(settings: &Settings) -> Vec<RecentWorkspaceInfo> {
 }
 
 #[tauri::command]
-pub fn get_workspace_state(state: State<'_, AppState>) -> Result<Option<WorkspaceInfo>, String> {
+pub async fn get_workspace_state(app: AppHandle) -> Result<Option<WorkspaceInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        get_workspace_state_impl(state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn get_workspace_state_impl(state: State<'_, AppState>) -> Result<Option<WorkspaceInfo>, String> {
     let workspace = state
         .workspace
         .lock()
@@ -389,7 +398,16 @@ pub async fn rebuild_index(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
+pub async fn get_cache_stats(app: AppHandle) -> Result<CacheStats, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        get_cache_stats_impl(state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn get_cache_stats_impl(state: State<'_, AppState>) -> Result<CacheStats, String> {
     let limit = state
         .settings
         .lock()
@@ -430,7 +448,16 @@ fn cache_stats_for(
 }
 
 #[tauri::command]
-pub fn clear_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
+pub async fn clear_cache(app: AppHandle) -> Result<CacheStats, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        clear_cache_impl(state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn clear_cache_impl(state: State<'_, AppState>) -> Result<CacheStats, String> {
     let limit = state
         .settings
         .lock()
@@ -657,7 +684,19 @@ fn list_prompt_groups_impl(
     state: State<'_, AppState>,
     params: GroupParams,
 ) -> Result<GroupPage, String> {
-    match state.with_read_opt(|connection, _| groups::list(connection, &params)) {
+    let result = state.with_read_opt(|connection, root| {
+        let key = stats::groups_total_key(root, params.multi_seed);
+        let total = match state.stats.get_group_total(&key) {
+            Some(total) => total,
+            None => {
+                let total = groups::count_total(connection, params.multi_seed)?;
+                state.stats.set_group_total(key, total);
+                total
+            }
+        };
+        groups::list_with_total(connection, &params, total)
+    });
+    match result {
         Ok(Some(page)) => Ok(page),
         Ok(None) => Ok(GroupPage {
             items: Vec::new(),
@@ -850,8 +889,11 @@ pub fn get_index_progress(state: State<'_, AppState>) -> IndexProgress {
 }
 
 #[tauri::command]
-pub fn cancel_indexing(state: State<'_, AppState>) {
-    state.indexer.stop();
+pub async fn cancel_indexing(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().indexer.stop();
+    })
+    .await;
 }
 
 pub fn acquire_workspace_lock(pixtrace_dir: &Path) -> anyhow::Result<std::fs::File> {

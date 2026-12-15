@@ -46,6 +46,11 @@ pub struct GroupPage {
 }
 
 pub fn list(conn: &Connection, params: &GroupParams) -> Result<GroupPage> {
+    let total = count_total(conn, params.multi_seed)?;
+    list_with_total(conn, params, total)
+}
+
+pub fn list_with_total(conn: &Connection, params: &GroupParams, total: u64) -> Result<GroupPage> {
     let order = match params.sort {
         GroupSort::Count => "n DESC, latest DESC, prompt_hash ASC",
         GroupSort::Recent => "latest DESC, n DESC, prompt_hash ASC",
@@ -86,7 +91,11 @@ pub fn list(conn: &Connection, params: &GroupParams) -> Result<GroupPage> {
         },
     )?;
     let items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    let total_sql = if params.multi_seed {
+    Ok(GroupPage { items, total })
+}
+
+pub fn count_total(conn: &Connection, multi_seed: bool) -> Result<u64> {
+    let total_sql = if multi_seed {
         "SELECT COUNT(*) FROM (
            SELECT 1 FROM image
            WHERE deleted_at IS NULL AND prompt_hash IS NOT NULL AND prompt_hash <> ''
@@ -101,8 +110,5 @@ pub fn list(conn: &Connection, params: &GroupParams) -> Result<GroupPage> {
          )"
     };
     let total: i64 = conn.query_row(total_sql, [], |row| row.get(0))?;
-    Ok(GroupPage {
-        items,
-        total: total.max(0) as u64,
-    })
+    Ok(total.max(0) as u64)
 }

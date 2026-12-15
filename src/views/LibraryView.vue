@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from "vue";
 import { exportMetadataTarget, pickSaveFile } from "@/api/backend";
-import CompareOverlay from "@/components/compare/CompareOverlay.vue";
-import DetailOverlay from "@/components/detail/DetailOverlay.vue";
 import PromptGroupContext from "@/components/groups/PromptGroupContext.vue";
 import DeleteImageDialog from "@/components/library/DeleteImageDialog.vue";
 import ExportDialog from "@/components/library/ExportDialog.vue";
@@ -12,6 +10,12 @@ import VirtualImageGrid from "@/components/library/VirtualImageGrid.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import ModalTransition from "@/components/common/ModalTransition.vue";
 
+const CompareOverlay = defineAsyncComponent(
+  () => import("@/components/compare/CompareOverlay.vue"),
+);
+const DetailOverlay = defineAsyncComponent(
+  () => import("@/components/detail/DetailOverlay.vue"),
+);
 const PromptGroupView = defineAsyncComponent(
   () => import("@/components/groups/PromptGroupView.vue"),
 );

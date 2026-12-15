@@ -309,6 +309,7 @@ fn groups_images_by_normalized_prompt() {
     )
     .unwrap();
     assert_eq!(by_count.total, 3);
+    assert_eq!(groups::count_total(&conn, false).unwrap(), 3);
     assert_eq!(by_count.items[0].count, 3);
     assert_eq!(by_count.items[0].seed_count, 3);
     assert_eq!(by_count.items[0].sample, "masterpiece, red dress, 1girl");
@@ -325,6 +326,7 @@ fn groups_images_by_normalized_prompt() {
     )
     .unwrap();
     assert_eq!(multi_seed.total, 1);
+    assert_eq!(groups::count_total(&conn, true).unwrap(), 1);
     assert_eq!(multi_seed.items[0].seed_count, 3);
 
     let by_recent = groups::list(

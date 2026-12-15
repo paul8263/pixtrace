@@ -386,14 +386,14 @@ impl ThumbnailService {
         self.inner
             .last_limit
             .store(request.limit_bytes, Ordering::Relaxed);
-        if cache_path.exists() {
-            if let Ok(metadata) = fs::metadata(&cache_path) {
+        if let Ok(metadata) = fs::metadata(&cache_path) {
+            if metadata.is_file() {
                 if let Ok(mut lru) = self.inner.lru.lock() {
                     lru.touch(&cache_path, metadata.len());
                 }
+                touch_with_metadata(&cache_path, &metadata);
+                return Ok(cache_path);
             }
-            touch(&cache_path);
-            return Ok(cache_path);
         }
 
         let key = format!(
@@ -699,13 +699,17 @@ fn maybe_enforce_limit(root: &Path, limit_bytes: u64) {
 
 fn touch(path: &Path) {
     if let Ok(metadata) = fs::metadata(path) {
-        if let Ok(modified) = metadata.modified() {
-            if modified
-                .elapsed()
-                .is_ok_and(|age| age < Duration::from_secs(3600))
-            {
-                return;
-            }
+        touch_with_metadata(path, &metadata);
+    }
+}
+
+fn touch_with_metadata(path: &Path, metadata: &fs::Metadata) {
+    if let Ok(modified) = metadata.modified() {
+        if modified
+            .elapsed()
+            .is_ok_and(|age| age < Duration::from_secs(3600))
+        {
+            return;
         }
     }
     let _ = filetime::set_file_mtime(path, FileTime::now());

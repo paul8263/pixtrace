@@ -1107,14 +1107,17 @@ fn undo_trash(root: &Path, conn: &Connection, rel_paths: &[String]) -> Result<u6
     {
         use trash::os_limited;
         let items = os_limited::list().context("读取回收站失败")?;
+        let mut by_original_path = HashMap::with_capacity(items.len());
+        for item in items {
+            by_original_path
+                .entry(path_key(&item.original_path()))
+                .or_insert(item);
+        }
         let mut restore = Vec::new();
         let mut restored_rels = Vec::new();
         for rel_path in rel_paths {
             let original = path_key(&root.join(rel_path));
-            if let Some(item) = items
-                .iter()
-                .find(|item| path_key(&item.original_path()) == original)
-            {
+            if let Some(item) = by_original_path.get(&original) {
                 restore.push(item.clone());
                 restored_rels.push(rel_path.clone());
             }

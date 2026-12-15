@@ -80,12 +80,12 @@ const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 pub const PARSER_VERSION: &str = "3";
 
 pub fn extract(meta: &ImageMetadata) -> Extracted {
-    let prompt_raw = meta.text("prompt").and_then(bytes_to_string);
-    let workflow_raw = meta.text("workflow").and_then(bytes_to_string);
-    let parameters_raw = meta.text("parameters").and_then(bytes_to_string);
-    let invoke_raw = meta.text("invokeai_metadata").and_then(bytes_to_string);
-    let comment_raw = meta.text("comment").and_then(bytes_to_string);
-    let description_raw = meta.text("description").and_then(bytes_to_string);
+    let prompt_raw = meta.text("prompt").and_then(bytes_to_str);
+    let workflow_raw = meta.text("workflow").and_then(bytes_to_str);
+    let parameters_raw = meta.text("parameters").and_then(bytes_to_str);
+    let invoke_raw = meta.text("invokeai_metadata").and_then(bytes_to_str);
+    let comment_raw = meta.text("comment").and_then(bytes_to_str);
+    let description_raw = meta.text("description").and_then(bytes_to_str);
 
     if prompt_raw.is_none()
         && workflow_raw.is_none()
@@ -105,7 +105,7 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
     let mut errors = Vec::new();
     let mut result = Extracted::default();
 
-    if let Some(raw) = prompt_raw.as_deref() {
+    if let Some(raw) = prompt_raw {
         match parse_json(raw) {
             Ok(json) => {
                 let extracted = extract_api(&json);
@@ -120,7 +120,7 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
     }
 
     if !has_text(&result) {
-        if let Some(raw) = workflow_raw.as_deref() {
+        if let Some(raw) = workflow_raw {
             match parse_json(raw) {
                 Ok(json) => {
                     let extracted = extract_workflow(&json);
@@ -136,7 +136,7 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
     }
 
     if !has_text(&result) {
-        if let Some(raw) = parameters_raw.as_deref() {
+        if let Some(raw) = parameters_raw {
             result = extract_json_metadata(raw).unwrap_or_else(|| {
                 if raw.trim_start().starts_with('{') {
                     errors.push("parameters JSON 中未找到提示词".to_string());
@@ -147,7 +147,7 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
     }
 
     if !has_text(&result) {
-        if let Some(raw) = invoke_raw.as_deref() {
+        if let Some(raw) = invoke_raw {
             result = extract_invokeai(raw);
             if !has_text(&result) {
                 errors.push("invokeai_metadata 中未找到提示词".to_string());
@@ -156,12 +156,12 @@ pub fn extract(meta: &ImageMetadata) -> Extracted {
     }
 
     if !has_text(&result) {
-        if let Some(raw) = comment_raw.as_deref() {
-            result = extract_novelai(raw, description_raw.as_deref());
+        if let Some(raw) = comment_raw {
+            result = extract_novelai(raw, description_raw);
             if !has_text(&result) {
                 errors.push("Comment 中未找到提示词".to_string());
             }
-        } else if let Some(raw) = description_raw.as_deref() {
+        } else if let Some(raw) = description_raw {
             result = extract_description(raw);
         }
     }
@@ -199,8 +199,8 @@ fn parse_json(raw: &str) -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|error| error.to_string())
 }
 
-fn bytes_to_string(bytes: &[u8]) -> Option<String> {
-    std::str::from_utf8(bytes).ok().map(ToOwned::to_owned)
+fn bytes_to_str(bytes: &[u8]) -> Option<&str> {
+    std::str::from_utf8(bytes).ok()
 }
 
 fn extract_api(root: &Value) -> Extracted {
