@@ -225,40 +225,71 @@ function dateValue(event: Event): string | null {
         <span>收藏</span>
         <span class="nav-count">{{ organize.favoriteCount }}</span>
       </button>
-      <button
-        class="nav-item"
-        :class="{ active: library.unrated }"
-        type="button"
-        @click="showUnrated"
-      >
-        <span>未评级</span>
-        <span class="nav-count">{{ library.filterOptions.unrated }}</span>
-      </button>
+    </div>
 
-      <button
-        v-for="stars in ratingRows"
-        :key="stars"
-        class="nav-item rating-nav-item"
-        :class="{ active: library.rating === stars }"
-        type="button"
-        :title="
-          library.ratingMode === 'min' ? `至少 ${stars} 星` : `恰好 ${stars} 星`
-        "
-        :aria-label="
-          library.ratingMode === 'min' ? `至少 ${stars} 星` : `恰好 ${stars} 星`
-        "
-        @click="showRating(stars)"
-      >
-        <span class="rating-nav-label">
-          <span class="rating-nav-filled">{{ "★".repeat(stars) }}</span>
-          <span class="rating-nav-empty">{{ "☆".repeat(5 - stars) }}</span>
-          <span v-if="library.ratingMode === 'min'" class="rating-nav-plus">
-            +
+    <section class="sidebar-section rating-section">
+      <div class="section-title sidebar-section-head rating-section-head">
+        <span>评级</span>
+        <div class="segmented rating-mode-toggle">
+          <button
+            type="button"
+            :class="{ active: library.ratingMode === 'min' }"
+            @click="library.setRatingMode('min')"
+          >
+            至少
+          </button>
+          <button
+            type="button"
+            :class="{ active: library.ratingMode === 'exact' }"
+            @click="library.setRatingMode('exact')"
+          >
+            等于
+          </button>
+        </div>
+      </div>
+
+      <div class="nav-group rating-nav-list">
+        <button
+          class="nav-item"
+          :class="{ active: library.unrated }"
+          type="button"
+          @click="showUnrated"
+        >
+          <span>未评级</span>
+          <span class="nav-count">{{ library.filterOptions.unrated }}</span>
+        </button>
+
+        <button
+          v-for="stars in ratingRows"
+          :key="stars"
+          class="nav-item rating-nav-item"
+          :class="{ active: library.rating === stars }"
+          type="button"
+          :title="
+            library.ratingMode === 'min'
+              ? `至少 ${stars} 星`
+              : `恰好 ${stars} 星`
+          "
+          :aria-label="
+            library.ratingMode === 'min'
+              ? `至少 ${stars} 星`
+              : `恰好 ${stars} 星`
+          "
+          @click="showRating(stars)"
+        >
+          <span class="rating-nav-label">
+            <span class="rating-nav-filled">{{ "★".repeat(stars) }}</span>
+            <span class="rating-nav-empty">{{ "☆".repeat(5 - stars) }}</span>
+            <span v-if="library.ratingMode === 'min'" class="rating-nav-plus">
+              +
+            </span>
           </span>
-        </span>
-        <span class="nav-count">{{ ratingCount(stars) }}</span>
-      </button>
+          <span class="nav-count">{{ ratingCount(stars) }}</span>
+        </button>
+      </div>
+    </section>
 
+    <div class="nav-group">
       <button
         class="nav-item"
         :class="{ active: groupsActive }"
@@ -508,26 +539,6 @@ function dateValue(event: Event): string | null {
 
     <div class="sidebar-section">
       <div class="section-title">筛选</div>
-
-      <div class="rating-mode">
-        <span class="filter-label">评级匹配</span>
-        <div class="segmented">
-          <button
-            type="button"
-            :class="{ active: library.ratingMode === 'min' }"
-            @click="library.setRatingMode('min')"
-          >
-            至少
-          </button>
-          <button
-            type="button"
-            :class="{ active: library.ratingMode === 'exact' }"
-            @click="library.setRatingMode('exact')"
-          >
-            等于
-          </button>
-        </div>
-      </div>
 
       <label class="filter-field">
         <span class="filter-label">模型</span>

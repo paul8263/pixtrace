@@ -452,11 +452,21 @@ body.sidebar-resizing {
   font-size: 10px;
 }
 
-.rating-mode {
-  display: flex;
+.rating-section {
+  gap: 6px;
+}
+
+.rating-section-head {
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+}
+
+.rating-mode-toggle button {
+  padding: 2px 7px;
+  font-size: 10px;
+}
+
+.rating-nav-list {
+  gap: 2px;
 }
 
 .segmented {
