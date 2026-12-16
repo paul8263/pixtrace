@@ -599,3 +599,57 @@ fn bench_batch_prefetch() {
         per_row.as_secs_f64() / prefetched.as_secs_f64().max(f64::EPSILON)
     );
 }
+
+#[test]
+#[ignore = "run with cargo test --release --test p0_bench -- --ignored --nocapture"]
+fn bench_ratings_journal_vs_export() {
+    const ROWS: i64 = 20_000;
+    const ENTRIES: usize = 100;
+    const ITERATIONS: u32 = 5;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".pixtrace")).unwrap();
+    let mut conn = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    {
+        let tx = conn.transaction().unwrap();
+        let mut rating = tx
+            .prepare("INSERT INTO image_rating(rel_path, stars, updated_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for index in 0..ROWS {
+            rating
+                .execute(params![
+                    format!("file-{index:06}.png"),
+                    (index % 5) + 1,
+                    index
+                ])
+                .unwrap();
+        }
+        drop(rating);
+        tx.commit().unwrap();
+    }
+    ratings::export(&conn, dir.path()).unwrap();
+
+    let entries: Vec<ratings::JournalEntry> = (0..ENTRIES)
+        .map(|index| ratings::JournalEntry {
+            rel_path: format!("journal-{index:04}.png"),
+            stars: Some(((index % 5) + 1) as u8),
+            updated_at: index as i64,
+        })
+        .collect();
+    let append = average(ITERATIONS, || {
+        let _ = std::fs::remove_file(ratings::journal_path(dir.path()));
+        ratings::append_journal(dir.path(), &entries).unwrap();
+    });
+    let full_export = average(ITERATIONS, || {
+        let _ = std::fs::remove_file(ratings::snapshot_path(dir.path()));
+        ratings::export(&conn, dir.path()).unwrap();
+    });
+
+    println!(
+        "ratings journal: append {} entries {:?}/iter, full export {} rows {:?}/iter, speedup {:.0}x",
+        ENTRIES,
+        append,
+        ROWS,
+        full_export,
+        full_export.as_secs_f64() / append.as_secs_f64().max(f64::EPSILON)
+    );
+}

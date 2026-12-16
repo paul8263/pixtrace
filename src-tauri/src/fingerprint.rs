@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -412,62 +412,89 @@ fn run_scan(app: AppHandle, cancel: Arc<AtomicBool>, force: bool) {
         },
     );
 
-    let mut batch = Vec::with_capacity(SCAN_BATCH);
-    let mut hash_buffer = vec![0u8; HASH_CHUNK];
-    let mut done = 0u64;
-    let mut failed = 0u64;
-    let mut canceled = false;
-    for (rel_path, mtime_ns, file_size) in candidates {
-        if cancel.load(Ordering::Relaxed) {
-            canceled = true;
-            break;
-        }
-        let path = root.join(&rel_path);
-        match hash_file(&path, &cancel, &mut hash_buffer) {
-            Ok(Some(content_hash)) => {
-                let dhash = match compute_dhash(&path) {
-                    Ok(hash) => Some(hash as i64),
-                    Err(error) => {
-                        tracing::debug!(%error, path = %path.display(), "dhash failed");
-                        None
+    let workers = fingerprint_workers().min(candidates.len()).max(1);
+    let next = AtomicUsize::new(0);
+    let (sender, receiver) =
+        mpsc::sync_channel::<(usize, Result<Option<(String, Option<i64>)>>)>(workers * 4);
+    let (done, failed) = std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = &next;
+            let cancel = &cancel;
+            let root = &root;
+            let candidates = &candidates;
+            scope.spawn(move || {
+                let mut hash_buffer = vec![0u8; HASH_CHUNK];
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
                     }
-                };
-                batch.push((rel_path, content_hash, dhash, mtime_ns, file_size));
+                    let index = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((rel_path, _, _)) = candidates.get(index) else {
+                        break;
+                    };
+                    let path = root.join(rel_path);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        fingerprint_file(&path, cancel, &mut hash_buffer)
+                    }))
+                    .map_err(|_| anyhow::anyhow!("指纹计算任务崩溃"))
+                    .and_then(|result| result);
+                    if sender.send((index, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+
+        let mut batch = Vec::with_capacity(SCAN_BATCH);
+        let mut done = 0u64;
+        let mut failed = 0u64;
+        for (index, result) in receiver {
+            done += 1;
+            match result {
+                Ok(Some((content_hash, dhash))) => {
+                    let (rel_path, mtime_ns, file_size) = &candidates[index];
+                    batch.push((rel_path.clone(), content_hash, dhash, *mtime_ns, *file_size));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let (rel_path, _, _) = &candidates[index];
+                    tracing::warn!(
+                        %error,
+                        path = %root.join(rel_path).display(),
+                        "fingerprint failed"
+                    );
+                    failed += 1;
+                }
             }
-            Ok(None) => {
-                canceled = true;
-                break;
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "fingerprint failed");
-                failed += 1;
+            if batch.len() >= SCAN_BATCH {
+                if let Err(error) = flush_fingerprints(&state, &mut batch, &expected_root) {
+                    tracing::warn!(%error, "fingerprint batch write failed");
+                    failed += batch.len() as u64;
+                    batch.clear();
+                }
+                set_progress(
+                    &app,
+                    &state,
+                    FingerprintProgress {
+                        running: true,
+                        phase: format!("计算指纹 {done}/{total}"),
+                        total,
+                        done,
+                        failed,
+                        canceled: false,
+                    },
+                );
             }
         }
-        done += 1;
-        if batch.len() >= SCAN_BATCH {
-            if let Err(error) = flush_fingerprints(&state, &mut batch, &expected_root) {
-                tracing::warn!(%error, "fingerprint batch write failed");
-                failed += batch.len() as u64;
-                batch.clear();
-            }
-            set_progress(
-                &app,
-                &state,
-                FingerprintProgress {
-                    running: true,
-                    phase: format!("计算指纹 {done}/{total}"),
-                    total,
-                    done,
-                    failed,
-                    canceled: false,
-                },
-            );
+        if let Err(error) = flush_fingerprints(&state, &mut batch, &expected_root) {
+            tracing::warn!(%error, "fingerprint final write failed");
+            failed += batch.len() as u64;
         }
-    }
-    if let Err(error) = flush_fingerprints(&state, &mut batch, &expected_root) {
-        tracing::warn!(%error, "fingerprint final write failed");
-        failed += batch.len() as u64;
-    }
+        (done, failed)
+    });
+    let canceled = cancel.load(Ordering::Relaxed);
     finish_scan(&app, &state, "指纹扫描完成", done, failed, canceled);
 }
 
@@ -550,6 +577,30 @@ fn set_progress(app: &AppHandle, state: &AppState, progress: FingerprintProgress
     if let Err(error) = app.emit("fingerprint:progress", progress) {
         tracing::warn!(%error, "fingerprint progress event failed");
     }
+}
+
+fn fingerprint_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|value| (value.get() / 2).clamp(1, 4))
+        .unwrap_or(2)
+}
+
+fn fingerprint_file(
+    path: &Path,
+    cancel: &AtomicBool,
+    buffer: &mut [u8],
+) -> Result<Option<(String, Option<i64>)>> {
+    let Some(content_hash) = hash_file(path, cancel, buffer)? else {
+        return Ok(None);
+    };
+    let dhash = match compute_dhash(path) {
+        Ok(hash) => Some(hash as i64),
+        Err(error) => {
+            tracing::debug!(%error, path = %path.display(), "dhash failed");
+            None
+        }
+    };
+    Ok(Some((content_hash, dhash)))
 }
 
 fn hash_file(path: &Path, cancel: &AtomicBool, buffer: &mut [u8]) -> Result<Option<String>> {
@@ -1152,5 +1203,31 @@ mod tests {
         let similar = similar_groups(&conn, 1, 0, 20).unwrap();
         assert_eq!(similar.total, 1);
         assert_eq!(similar.items[0].count, 2);
+    }
+
+    #[test]
+    fn fingerprints_file_and_respects_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 20, 30, 255]))
+            .save(&path)
+            .unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut buffer = vec![0u8; HASH_CHUNK];
+        let first = fingerprint_file(&path, &cancel, &mut buffer)
+            .unwrap()
+            .expect("fingerprint");
+        let second = fingerprint_file(&path, &cancel, &mut buffer)
+            .unwrap()
+            .expect("fingerprint");
+        assert_eq!(first, second);
+        assert!(first.1.is_some());
+        assert!((1..=4).contains(&fingerprint_workers()));
+
+        cancel.store(true, Ordering::Relaxed);
+        assert!(fingerprint_file(&path, &cancel, &mut buffer)
+            .unwrap()
+            .is_none());
     }
 }

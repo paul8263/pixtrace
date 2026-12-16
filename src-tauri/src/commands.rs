@@ -722,9 +722,10 @@ pub async fn set_rating(
             return Err("尚未打开工作目录".to_string());
         };
         let result = ratings::set(&workspace.db, id, stars).map_err(|error| error.to_string())?;
+        let entry = ratings::JournalEntry::from(&result);
         state
             .rating_snapshot
-            .schedule(&workspace.root, &workspace.db_path);
+            .record(&workspace.root, &workspace.db_path, &[entry]);
         Ok(result)
     })
     .await
@@ -743,9 +744,10 @@ pub async fn clear_rating(app: AppHandle, id: i64) -> Result<ratings::RatingResu
             return Err("尚未打开工作目录".to_string());
         };
         let result = ratings::clear(&workspace.db, id).map_err(|error| error.to_string())?;
+        let entry = ratings::JournalEntry::from(&result);
         state
             .rating_snapshot
-            .schedule(&workspace.root, &workspace.db_path);
+            .record(&workspace.root, &workspace.db_path, &[entry]);
         Ok(result)
     })
     .await

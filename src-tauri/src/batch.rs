@@ -286,10 +286,13 @@ fn batch_set_rating_impl(
         RevisionScope::Rating,
         |app, workspace, images, cancel| {
             let mut undo = Vec::with_capacity(images.len());
+            let mut journal_entries = Vec::with_capacity(images.len());
             let mut applied = 0u64;
+            let mut canceled = false;
             for chunk in images.chunks(CHUNK_SIZE) {
                 if cancel.load(Ordering::Relaxed) {
-                    return Ok((applied, Vec::new(), true, Some(UndoAction::Ratings(undo))));
+                    canceled = true;
+                    break;
                 }
                 let tx = workspace.db.unchecked_transaction()?;
                 let now = now_secs();
@@ -317,13 +320,31 @@ fn batch_set_rating_impl(
                         } else {
                             delete.execute([&image.rel_path]).map_err(string_error)?;
                         }
+                        journal_entries.push(ratings::JournalEntry {
+                            rel_path: image.rel_path.clone(),
+                            stars,
+                            updated_at: now,
+                        });
                         applied += 1;
                     }
                 }
                 tx.commit().map_err(string_error)?;
+                if !journal_entries.is_empty() {
+                    app.state::<AppState>().rating_snapshot.record(
+                        &workspace.root,
+                        &workspace.db_path,
+                        &journal_entries,
+                    );
+                    journal_entries.clear();
+                }
                 update_progress(app, "批量评级", images.len() as u64, applied, 0, false);
             }
-            Ok((applied, Vec::new(), false, Some(UndoAction::Ratings(undo))))
+            Ok((
+                applied,
+                Vec::new(),
+                canceled,
+                Some(UndoAction::Ratings(undo)),
+            ))
         },
     )
 }
@@ -946,6 +967,7 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
             UndoAction::Ratings(entries) => {
                 let tx = workspace.db.unchecked_transaction()?;
                 let now = now_secs();
+                let mut journal_entries = Vec::with_capacity(entries.len());
                 {
                     let mut upsert = tx.prepare_cached(
                         "INSERT INTO image_rating(rel_path, stars, updated_at)
@@ -962,12 +984,17 @@ fn undo_last_batch_impl(app: &AppHandle) -> Result<BatchResult, String> {
                         } else {
                             delete.execute([rel_path])?;
                         }
+                        journal_entries.push(ratings::JournalEntry {
+                            rel_path: rel_path.clone(),
+                            stars: *stars,
+                            updated_at: now,
+                        });
                     }
                 }
                 tx.commit()?;
                 state
                     .rating_snapshot
-                    .schedule(&workspace.root, &workspace.db_path);
+                    .record(&workspace.root, &workspace.db_path, &journal_entries);
                 entries.len() as u64
             }
             UndoAction::Tags(entries) => {

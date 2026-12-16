@@ -207,3 +207,106 @@ fn rating_survives_file_deletion_and_restore() {
         .unwrap();
     assert_eq!(status, "pending");
 }
+
+fn remove_database(dir: &tempfile::TempDir) {
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(".pixtrace").join(name));
+    }
+}
+
+#[test]
+fn journal_replays_after_database_loss() {
+    let (dir, conn) = setup();
+    let a = image_id(&conn, "a.png");
+    let b = image_id(&conn, "b.png");
+    ratings::set(&conn, a, 5).unwrap();
+    ratings::export(&conn, dir.path()).unwrap();
+
+    let a_result = ratings::set(&conn, a, 4).unwrap();
+    ratings::append_journal(dir.path(), &[ratings::JournalEntry::from(&a_result)]).unwrap();
+    let b_result = ratings::set(&conn, b, 2).unwrap();
+    ratings::append_journal(dir.path(), &[ratings::JournalEntry::from(&b_result)]).unwrap();
+    assert!(ratings::journal_path(dir.path()).exists());
+
+    drop(conn);
+    remove_database(&dir);
+    let mut fresh = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    let restored = ratings::restore(&mut fresh, dir.path()).unwrap();
+    assert!(restored >= 2);
+    assert_eq!(stars(&fresh, "a.png"), Some(4));
+    assert_eq!(stars(&fresh, "b.png"), Some(2));
+
+    ratings::export(&fresh, dir.path()).unwrap();
+    assert!(!ratings::journal_path(dir.path()).exists());
+}
+
+#[test]
+fn journal_tombstone_clears_rating_after_database_loss() {
+    let (dir, conn) = setup();
+    let a = image_id(&conn, "a.png");
+    ratings::set(&conn, a, 5).unwrap();
+    ratings::export(&conn, dir.path()).unwrap();
+
+    let cleared = ratings::clear(&conn, a).unwrap();
+    ratings::append_journal(dir.path(), &[ratings::JournalEntry::from(&cleared)]).unwrap();
+
+    drop(conn);
+    remove_database(&dir);
+    let mut fresh = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    ratings::restore(&mut fresh, dir.path()).unwrap();
+    assert_eq!(stars(&fresh, "a.png"), None);
+    ratings::export(&fresh, dir.path()).unwrap();
+    assert!(!ratings::journal_path(dir.path()).exists());
+}
+
+#[test]
+fn export_compacts_journal() {
+    let (dir, conn) = setup();
+    let a = image_id(&conn, "a.png");
+    let result = ratings::set(&conn, a, 5).unwrap();
+    ratings::append_journal(dir.path(), &[ratings::JournalEntry::from(&result)]).unwrap();
+    assert!(ratings::journal_path(dir.path()).exists());
+
+    ratings::export(&conn, dir.path()).unwrap();
+    assert!(!ratings::journal_path(dir.path()).exists());
+    assert_eq!(stars(&conn, "a.png"), Some(5));
+}
+
+#[test]
+fn corrupt_journal_line_is_skipped() {
+    let (dir, conn) = setup();
+    let a = image_id(&conn, "a.png");
+    ratings::set(&conn, a, 5).unwrap();
+    ratings::export(&conn, dir.path()).unwrap();
+
+    let path = ratings::journal_path(dir.path());
+    std::fs::write(&path, b"{not json\n").unwrap();
+    let result = ratings::set(&conn, a, 4).unwrap();
+    ratings::append_journal(dir.path(), &[ratings::JournalEntry::from(&result)]).unwrap();
+
+    drop(conn);
+    remove_database(&dir);
+    let mut fresh = db::open(&dir.path().join(".pixtrace").join("index.db")).unwrap();
+    ratings::restore(&mut fresh, dir.path()).unwrap();
+    assert_eq!(stars(&fresh, "a.png"), Some(4));
+}
+
+#[test]
+fn snapshot_service_records_and_flushes_journal() {
+    let (dir, conn) = setup();
+    let a = image_id(&conn, "a.png");
+    let result = ratings::set(&conn, a, 5).unwrap();
+    let snapshot = ratings::RatingSnapshot::default();
+    let db_path = dir.path().join(".pixtrace").join("index.db");
+    snapshot.record(
+        dir.path(),
+        &db_path,
+        &[ratings::JournalEntry::from(&result)],
+    );
+    assert!(ratings::journal_path(dir.path()).exists());
+
+    snapshot.flush();
+    assert!(!ratings::journal_path(dir.path()).exists());
+    let text = std::fs::read_to_string(ratings::snapshot_path(dir.path())).unwrap();
+    assert!(text.contains("a.png"));
+}

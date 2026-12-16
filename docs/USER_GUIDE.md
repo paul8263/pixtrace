@@ -32,6 +32,7 @@ PixTrace 是一个本地 AI 生成图像浏览器。它打开一个工作目录�
 
 - `.pixtrace/index.db`：SQLite 索引与缩略图缓存目录
 - `.pixtrace/ratings.json`：评级快照
+- `.pixtrace/ratings.journal`：评级增量日志，压缩后自动清空
 - `.pixtrace/workspace.lock`：防止同一目录被多个实例同时写入
 - `.pixtrace/workspace.owner`：当前占用实例的 PID 与启动时间（诊断用）
 
@@ -192,7 +193,7 @@ PixTrace 是一个本地 AI 生成图像浏览器。它打开一个工作目录�
 
 - 在网格中悬停星级，或打开详情后按数字键 `1`–`5` 评级；点击当前星级可清除。
 - 评级按相对路径保存，文件移动或索引重建后仍会保留；文件恢复后评级自动生效。
-- 评级后约 2 秒防抖更新 `.pixtrace/ratings.json`；切换工作目录或退出应用时会立即落盘。删除 `index.db` 后重新打开目录，评级会自动恢复。
+- 评级变化先追加 `.pixtrace/ratings.journal`；空闲约 30 秒或累计 512 条后压缩进 `.pixtrace/ratings.json`，切换工作目录或退出应用时会立即压缩。删除 `index.db` 后重新打开目录，评级会从快照与 journal 自动恢复。
 - 切换到“提示词分组”，可查看相同（规范化后）正面提示词的图像组，按数量或最近排序。
 - 分组页可切换“全部 / 仅多 seed”；进入多 seed 组后，网格图片左上角会显示生成 seed。
 - 进入分组后，网格上方显示本组提示词上下文栏，可展开全文、复制提示词、按推荐对比和返回分组。
@@ -321,7 +322,7 @@ SQLite 在网络盘上可能遇到锁与 WAL 问题，文件监听也可能丢�
 
 **索引很大，能否删除**
 
-可以删除整个 `.pixtrace/`，只会丢失索引与缩略图缓存；评级可从 `ratings.json` 恢复。若要保留评级，只删除 `index.db` 与 `cache/`，不要删除 `ratings.json`。
+可以删除整个 `.pixtrace/`，只会丢失索引与缩略图缓存；评级可从 `ratings.json` 与 `ratings.journal` 恢复。若要保留评级，只删除 `index.db` 与 `cache/`，不要删除这两个文件。
 
 **误删了图片**
 
