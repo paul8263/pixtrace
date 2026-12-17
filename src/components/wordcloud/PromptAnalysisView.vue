@@ -21,9 +21,16 @@ const library = useLibraryStore();
 const workspace = useWorkspaceStore();
 
 const config = ref<WordCloudConfig>(loadWordCloudConfig());
-const activeTab = ref<"cloud" | "insights">("cloud");
+const activeTab = computed({
+  get: () => library.promptAnalysisTab,
+  set: (value: "cloud" | "insights") => library.setPromptAnalysisTab(value),
+});
 const settingsOpen = ref(false);
-const sort = ref<"count" | "average" | "bayesian">("bayesian");
+const sort = computed({
+  get: () => library.promptAnalysisSort,
+  set: (value: "count" | "average" | "bayesian") =>
+    library.setPromptAnalysisSort(value),
+});
 const notice = ref<string | null>(null);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -131,7 +138,7 @@ async function saveSettings(next: WordCloudConfig) {
 }
 
 function returnToGrid() {
-  library.applyQuery();
+  library.applyPromptAnalysisQuery();
 }
 
 function showNotice(message: string) {

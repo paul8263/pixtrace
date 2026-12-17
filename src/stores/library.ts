@@ -134,6 +134,11 @@ export const useLibraryStore = defineStore("library", () => {
   const statsAppliedKey = ref<string | null>(null);
   const statsScrollTop = ref(0);
 
+  // 提示词分析 → 网格 → 返回提示词分析的会话状态
+  const promptAnalysisReturn = ref(false);
+  const promptAnalysisTab = ref<"cloud" | "insights">("cloud");
+  const promptAnalysisSort = ref<"count" | "average" | "bayesian">("bayesian");
+
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -219,6 +224,12 @@ export const useLibraryStore = defineStore("library", () => {
     statsScrollTop.value = Number.isFinite(value) ? Math.max(0, value) : 0;
   }
 
+  function resetPromptAnalysisSession() {
+    promptAnalysisReturn.value = false;
+    promptAnalysisTab.value = "cloud";
+    promptAnalysisSort.value = "bayesian";
+  }
+
   function recordSearchHistory() {
     if (!workspaceRoot.value) return;
     if (!query.value.trim() && !hasFilters.value) return;
@@ -237,6 +248,7 @@ export const useLibraryStore = defineStore("library", () => {
     cancelQueryTimer();
     searchPending.value = false;
     clearStatsSession();
+    promptAnalysisReturn.value = false;
     query.value = params.query ?? "";
     model.value = params.model ?? null;
     sampler.value = params.sampler ?? null;
@@ -331,6 +343,10 @@ export const useLibraryStore = defineStore("library", () => {
       viewMode.value === "grid" &&
       statsAppliedKey.value !== null &&
       statsAppliedKey.value === currentFilterKey(),
+  );
+
+  const canReturnToPromptAnalysis = computed(
+    () => viewMode.value === "grid" && promptAnalysisReturn.value,
   );
 
   const activeItem = computed(() => {
@@ -583,6 +599,7 @@ export const useLibraryStore = defineStore("library", () => {
     cancelQueryTimer();
     cancelPersistTimer();
     clearStatsSession();
+    resetPromptAnalysisSession();
     query.value = "";
     searchPending.value = false;
     resetFilters();
@@ -692,8 +709,18 @@ export const useLibraryStore = defineStore("library", () => {
     void reset();
   }
 
+  function applyPromptAnalysisQuery() {
+    cancelQueryTimer();
+    searchPending.value = false;
+    recordSearchHistory();
+    promptAnalysisReturn.value = true;
+    viewMode.value = "grid";
+    void reset();
+  }
+
   function applyStatsFilter(filter: StatsFilter) {
     cancelQueryTimer();
+    promptAnalysisReturn.value = false;
     if (
       statsGridParams.value === null &&
       viewMode.value === "grid" &&
@@ -990,6 +1017,7 @@ export const useLibraryStore = defineStore("library", () => {
   function showGroups() {
     cancelQueryTimer();
     clearStatsSession();
+    promptAnalysisReturn.value = false;
     query.value = "";
     resetFilters();
     viewMode.value = "groups";
@@ -1002,6 +1030,7 @@ export const useLibraryStore = defineStore("library", () => {
   function showPromptAnalysis() {
     cancelQueryTimer();
     clearStatsSession();
+    promptAnalysisReturn.value = false;
     searchPending.value = false;
     viewMode.value = "promptAnalysis";
     activeIndex.value = null;
@@ -1011,9 +1040,31 @@ export const useLibraryStore = defineStore("library", () => {
     useCompareStore().clear();
   }
 
+  function returnToPromptAnalysis() {
+    cancelQueryTimer();
+    searchPending.value = false;
+    promptAnalysisReturn.value = false;
+    viewMode.value = "promptAnalysis";
+    activeIndex.value = null;
+    directItem.value = null;
+    contextMenu.value = null;
+    selection.clear();
+    useCompareStore().clear();
+  }
+
+  function setPromptAnalysisTab(value: "cloud" | "insights") {
+    promptAnalysisTab.value = value === "insights" ? "insights" : "cloud";
+  }
+
+  function setPromptAnalysisSort(value: "count" | "average" | "bayesian") {
+    promptAnalysisSort.value =
+      value === "count" || value === "average" ? value : "bayesian";
+  }
+
   function showDuplicates() {
     cancelQueryTimer();
     clearStatsSession();
+    promptAnalysisReturn.value = false;
     searchPending.value = false;
     viewMode.value = "duplicates";
     activeIndex.value = null;
@@ -1025,6 +1076,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   function showStats() {
     cancelQueryTimer();
+    promptAnalysisReturn.value = false;
     if (viewMode.value === "grid") {
       if (isSearching.value || promptHash.value !== null) {
         statsGridParams.value = currentSearchSnapshot();
@@ -1066,6 +1118,7 @@ export const useLibraryStore = defineStore("library", () => {
     }
     cancelQueryTimer();
     searchPending.value = false;
+    promptAnalysisReturn.value = false;
     viewMode.value = "stats";
     activeIndex.value = null;
     directItem.value = null;
@@ -1421,6 +1474,9 @@ export const useLibraryStore = defineStore("library", () => {
     statsGridCount,
     statsLastFilter,
     statsScrollTop,
+    canReturnToPromptAnalysis,
+    promptAnalysisTab,
+    promptAnalysisSort,
     itemAt,
     ensureRange,
     ensurePageFor,
@@ -1431,6 +1487,7 @@ export const useLibraryStore = defineStore("library", () => {
     setQuery,
     addSearchTerm,
     applyQuery,
+    applyPromptAnalysisQuery,
     applyStatsFilter,
     setModel,
     setSampler,
@@ -1469,6 +1526,9 @@ export const useLibraryStore = defineStore("library", () => {
     showAll,
     showGroups,
     showPromptAnalysis,
+    returnToPromptAnalysis,
+    setPromptAnalysisTab,
+    setPromptAnalysisSort,
     showDuplicates,
     showStats,
     returnToStats,

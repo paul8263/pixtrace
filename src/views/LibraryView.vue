@@ -228,6 +228,14 @@ async function exportResultList() {
             >
               查看统计
             </button>
+            <button
+              v-if="library.canReturnToPromptAnalysis"
+              class="link-button library-clear"
+              type="button"
+              @click="library.returnToPromptAnalysis()"
+            >
+              返回提示词分析
+            </button>
           </div>
           <span v-if="store.progress.running" class="library-index-note">
             {{ store.progress.phase }} ·
