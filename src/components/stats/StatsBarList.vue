@@ -11,8 +11,16 @@ const props = withDefaults(
     emptyText: string;
     showBytes?: boolean;
     clickable?: boolean;
+    activeKey?: string | null;
+    activeFilter?: string | null;
   }>(),
-  { description: "", showBytes: false, clickable: false },
+  {
+    description: "",
+    showBytes: false,
+    clickable: false,
+    activeKey: null,
+    activeFilter: null,
+  },
 );
 
 const emit = defineEmits<{
@@ -39,6 +47,11 @@ function percent(count: number): string {
 function select(item: StatsBarItem) {
   if (props.clickable) emit("select", item);
 }
+
+function isActive(item: StatsBarItem): boolean {
+  if (props.activeKey !== null && item.key === props.activeKey) return true;
+  return props.activeFilter !== null && item.filter === props.activeFilter;
+}
 </script>
 
 <template>
@@ -56,7 +69,7 @@ function select(item: StatsBarItem) {
         v-for="item in items"
         :key="item.key"
         class="stats-bar-row"
-        :class="{ clickable }"
+        :class="{ clickable, active: isActive(item) }"
         type="button"
         :title="clickable ? `点击筛选：${item.label}` : item.label"
         :disabled="!clickable"

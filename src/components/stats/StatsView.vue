@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getStatsOverview, type StatsOverview } from "@/api/backend";
 import { useLibraryStore } from "@/stores/library";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -18,6 +18,8 @@ const workspace = useWorkspaceStore();
 const overview = ref<StatsOverview | null>(null);
 const loading = ref(true);
 const error = ref<string | null>(null);
+const rootRef = ref<HTMLElement | null>(null);
+let restoreScrollPending = true;
 
 const STATUS_LABELS: Record<string, string> = {
   ok: "已解析",
@@ -42,6 +44,22 @@ async function loadOverview() {
 function loadAll() {
   void loadOverview();
 }
+
+watch([loading, overview], ([isLoading, data]) => {
+  if (!restoreScrollPending || isLoading || !data) return;
+  restoreScrollPending = false;
+  void nextTick(() => {
+    if (rootRef.value) {
+      rootRef.value.scrollTop = library.statsScrollTop;
+    }
+  });
+});
+
+onBeforeUnmount(() => {
+  if (rootRef.value) {
+    library.setStatsScrollTop(rootRef.value.scrollTop);
+  }
+});
 
 watch(
   () => workspace.workspace?.root,
@@ -162,6 +180,31 @@ const seedItems = computed(() =>
   bucketItems(overview.value?.seeds ?? [], "seed"),
 );
 
+const hasReturnTarget = computed(() => library.statsGridParams !== null);
+const returnLabel = computed(() => {
+  const count = library.statsGridCount;
+  return count !== null && count !== undefined
+    ? `查看筛选结果（${count.toLocaleString()} 张）`
+    : "查看筛选结果";
+});
+const activeFilterKey = computed<string | null>(() => {
+  const filter = library.statsLastFilter;
+  if (!filter) return null;
+  if (filter.model) return `model:${filter.model}`;
+  if (filter.sampler) return `sampler:${filter.sampler}`;
+  if (filter.formats?.length === 1) return `format:${filter.formats[0]}`;
+  if (filter.parseStatuses?.length === 1) return filter.parseStatuses[0];
+  if (filter.rating !== undefined) return `stars-${filter.rating}`;
+  if (filter.unrated) return "unrated";
+  if (filter.term) return filter.term;
+  return null;
+});
+const activeFilterTerm = computed(() => library.statsLastFilter?.term ?? null);
+const activeDate = computed(() => {
+  const term = library.statsLastFilter?.term;
+  return term?.startsWith("date:") ? term.slice(5) : null;
+});
+
 function selectModel(item: StatsBarItem) {
   if (item.label !== "未知") {
     library.applyStatsFilter({
@@ -210,13 +253,21 @@ onMounted(loadAll);
 </script>
 
 <template>
-  <section class="stats-view">
+  <section ref="rootRef" class="stats-view">
     <div class="library-head">
       <div class="library-title-group">
         <h1 class="library-title">统计与洞察</h1>
         <span class="library-count">全库统计</span>
       </div>
       <div class="stats-actions">
+        <button
+          v-if="hasReturnTarget"
+          class="button ghost"
+          type="button"
+          @click="library.showGridFromStats()"
+        >
+          {{ returnLabel }}
+        </button>
         <button
           class="button ghost"
           type="button"
@@ -272,6 +323,7 @@ onMounted(loadAll);
               v-for="row in ratingRows"
               :key="row.key"
               class="stats-rating-row"
+              :class="{ active: activeFilterKey === row.key }"
               type="button"
               @click="row.action()"
             >
@@ -294,6 +346,8 @@ onMounted(loadAll);
           description="点击解析失败可快速定位问题文件"
           :items="parseStatusItems"
           empty-text="暂无解析记录"
+          :active-key="activeFilterKey"
+          :active-filter="activeFilterTerm"
           clickable
           @select="selectParseStatus"
         />
@@ -305,6 +359,8 @@ onMounted(loadAll);
           description="点击模型筛选图片"
           :items="modelItems"
           empty-text="还没有解析出模型"
+          :active-key="activeFilterKey"
+          :active-filter="activeFilterTerm"
           show-bytes
           clickable
           @select="selectModel"
@@ -314,6 +370,8 @@ onMounted(loadAll);
           description="点击采样器筛选图片"
           :items="samplerItems"
           empty-text="还没有解析出采样器"
+          :active-key="activeFilterKey"
+          :active-filter="activeFilterTerm"
           clickable
           @select="selectSampler"
         />
@@ -324,12 +382,18 @@ onMounted(loadAll);
         description="点击格式筛选图片"
         :items="formatItems"
         empty-text="还没有图片格式信息"
+        :active-key="activeFilterKey"
+        :active-filter="activeFilterTerm"
         show-bytes
         clickable
         @select="selectFormat"
       />
 
-      <StatsHeatmap :dates="overview.dates" @select="selectDate" />
+      <StatsHeatmap
+        :dates="overview.dates"
+        :active-date="activeDate"
+        @select="selectDate"
+      />
 
       <div class="stats-three-column">
         <StatsBarList
@@ -337,6 +401,8 @@ onMounted(loadAll);
           description="点击步数筛选图片"
           :items="stepItems"
           empty-text="还没有步数信息"
+          :active-key="activeFilterKey"
+          :active-filter="activeFilterTerm"
           clickable
           @select="selectBucket"
         />
@@ -345,6 +411,8 @@ onMounted(loadAll);
           description="点击 CFG 值筛选图片"
           :items="cfgItems"
           empty-text="还没有 CFG 信息"
+          :active-key="activeFilterKey"
+          :active-filter="activeFilterTerm"
           clickable
           @select="selectBucket"
         />
@@ -353,6 +421,8 @@ onMounted(loadAll);
           description="seed 是随机值，仅作分布探索"
           :items="seedItems"
           empty-text="还没有 seed 信息"
+          :active-key="activeFilterKey"
+          :active-filter="activeFilterTerm"
           clickable
           @select="selectBucket"
         />

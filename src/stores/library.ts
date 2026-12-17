@@ -127,6 +127,13 @@ export const useLibraryStore = defineStore("library", () => {
   const filterOptions = ref<FilterOptions>(emptyFilterOptions());
   const activeGroup = ref<PromptGroup | null>(null);
 
+  // 统计面板与筛选结果互相跳转的会话状态
+  const statsGridParams = ref<SearchParams | null>(null);
+  const statsGridCount = ref<number | null>(null);
+  const statsLastFilter = ref<StatsFilter | null>(null);
+  const statsAppliedKey = ref<string | null>(null);
+  const statsScrollTop = ref(0);
+
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -196,6 +203,22 @@ export const useLibraryStore = defineStore("library", () => {
     };
   }
 
+  function currentFilterKey(): string {
+    return JSON.stringify(currentFilterFields());
+  }
+
+  function clearStatsSession() {
+    statsGridParams.value = null;
+    statsGridCount.value = null;
+    statsLastFilter.value = null;
+    statsAppliedKey.value = null;
+    statsScrollTop.value = 0;
+  }
+
+  function setStatsScrollTop(value: number) {
+    statsScrollTop.value = Number.isFinite(value) ? Math.max(0, value) : 0;
+  }
+
   function recordSearchHistory() {
     if (!workspaceRoot.value) return;
     if (!query.value.trim() && !hasFilters.value) return;
@@ -213,6 +236,7 @@ export const useLibraryStore = defineStore("library", () => {
   function hydrateSearchParams(params: SearchParams, savedQueryId: number | null) {
     cancelQueryTimer();
     searchPending.value = false;
+    clearStatsSession();
     query.value = params.query ?? "";
     model.value = params.model ?? null;
     sampler.value = params.sampler ?? null;
@@ -300,6 +324,13 @@ export const useLibraryStore = defineStore("library", () => {
 
   const isSearching = computed(
     () => query.value.trim().length > 0 || hasFilters.value,
+  );
+
+  const isStatsDrilldown = computed(
+    () =>
+      viewMode.value === "grid" &&
+      statsAppliedKey.value !== null &&
+      statsAppliedKey.value === currentFilterKey(),
   );
 
   const activeItem = computed(() => {
@@ -551,6 +582,7 @@ export const useLibraryStore = defineStore("library", () => {
   async function resetWorkspace(root: string | null = null) {
     cancelQueryTimer();
     cancelPersistTimer();
+    clearStatsSession();
     query.value = "";
     searchPending.value = false;
     resetFilters();
@@ -662,6 +694,14 @@ export const useLibraryStore = defineStore("library", () => {
 
   function applyStatsFilter(filter: StatsFilter) {
     cancelQueryTimer();
+    if (
+      statsGridParams.value === null &&
+      viewMode.value === "grid" &&
+      (isSearching.value || promptHash.value !== null)
+    ) {
+      statsGridParams.value = currentSearchSnapshot();
+      statsGridCount.value = total.value;
+    }
     query.value = "";
     resetFilters();
     model.value = filter.model ?? null;
@@ -681,6 +721,8 @@ export const useLibraryStore = defineStore("library", () => {
       const result = addQueryTerm("", filter.term, false);
       query.value = result.query;
     }
+    statsLastFilter.value = { ...filter };
+    statsAppliedKey.value = currentFilterKey();
     searchPending.value = false;
     recordSearchHistory();
     viewMode.value = "grid";
@@ -914,6 +956,7 @@ export const useLibraryStore = defineStore("library", () => {
   }
 
   function clearFilters() {
+    clearStatsSession();
     model.value = null;
     sampler.value = null;
     hasWorkflow.value = false;
@@ -930,6 +973,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   function clearSearch(navigate = true) {
     cancelQueryTimer();
+    clearStatsSession();
     query.value = "";
     searchPending.value = false;
     resetFilters();
@@ -945,6 +989,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   function showGroups() {
     cancelQueryTimer();
+    clearStatsSession();
     query.value = "";
     resetFilters();
     viewMode.value = "groups";
@@ -956,6 +1001,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   function showPromptAnalysis() {
     cancelQueryTimer();
+    clearStatsSession();
     searchPending.value = false;
     viewMode.value = "promptAnalysis";
     activeIndex.value = null;
@@ -967,6 +1013,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   function showDuplicates() {
     cancelQueryTimer();
+    clearStatsSession();
     searchPending.value = false;
     viewMode.value = "duplicates";
     activeIndex.value = null;
@@ -978,6 +1025,21 @@ export const useLibraryStore = defineStore("library", () => {
 
   function showStats() {
     cancelQueryTimer();
+    if (viewMode.value === "grid") {
+      if (isSearching.value || promptHash.value !== null) {
+        statsGridParams.value = currentSearchSnapshot();
+        statsGridCount.value = total.value;
+      } else {
+        statsGridParams.value = null;
+        statsGridCount.value = null;
+      }
+    } else if (viewMode.value !== "stats") {
+      statsGridParams.value = null;
+      statsGridCount.value = null;
+    }
+    statsLastFilter.value = null;
+    statsAppliedKey.value = null;
+    statsScrollTop.value = 0;
     query.value = "";
     resetFilters();
     searchPending.value = false;
@@ -988,6 +1050,34 @@ export const useLibraryStore = defineStore("library", () => {
     contextMenu.value = null;
     selection.clear();
     useCompareStore().clear();
+  }
+
+  function returnToStats() {
+    if (!isStatsDrilldown.value) {
+      showStats();
+      return;
+    }
+    if (
+      statsGridParams.value === null &&
+      (isSearching.value || promptHash.value !== null)
+    ) {
+      statsGridParams.value = currentSearchSnapshot();
+      statsGridCount.value = total.value;
+    }
+    cancelQueryTimer();
+    searchPending.value = false;
+    viewMode.value = "stats";
+    activeIndex.value = null;
+    directItem.value = null;
+    contextMenu.value = null;
+    selection.clear();
+    useCompareStore().clear();
+  }
+
+  function showGridFromStats() {
+    const params = statsGridParams.value;
+    if (!params) return;
+    hydrateSearchParams(params, null);
   }
 
   async function openGroup(group: PromptGroup) {
@@ -1326,6 +1416,11 @@ export const useLibraryStore = defineStore("library", () => {
     activeGroup,
     hasFilters,
     isSearching,
+    isStatsDrilldown,
+    statsGridParams,
+    statsGridCount,
+    statsLastFilter,
+    statsScrollTop,
     itemAt,
     ensureRange,
     ensurePageFor,
@@ -1376,6 +1471,9 @@ export const useLibraryStore = defineStore("library", () => {
     showPromptAnalysis,
     showDuplicates,
     showStats,
+    returnToStats,
+    showGridFromStats,
+    setStatsScrollTop,
     openGroup,
     setRating,
     clearError,

@@ -212,6 +212,22 @@ async function exportResultList() {
             >
               清除搜索
             </button>
+            <button
+              v-if="library.isStatsDrilldown"
+              class="link-button library-clear"
+              type="button"
+              @click="library.returnToStats()"
+            >
+              返回统计
+            </button>
+            <button
+              v-else
+              class="link-button library-clear"
+              type="button"
+              @click="library.showStats()"
+            >
+              查看统计
+            </button>
           </div>
           <span v-if="store.progress.running" class="library-index-note">
             {{ store.progress.phase }} ·

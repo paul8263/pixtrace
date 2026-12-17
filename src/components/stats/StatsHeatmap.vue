@@ -4,6 +4,7 @@ import type { StatsDateBucket } from "@/api/backend";
 
 const props = defineProps<{
   dates: StatsDateBucket[];
+  activeDate?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -74,7 +75,10 @@ function select(cell: { date: string; count: number } | null) {
           v-for="(cell, index) in cells"
           :key="cell?.date ?? `pad-${index}`"
           class="stats-heatmap-cell"
-          :class="cell ? `level-${cell.level}` : 'pad'"
+          :class="[
+            cell ? `level-${cell.level}` : 'pad',
+            { active: Boolean(cell && activeDate === cell.date) },
+          ]"
           type="button"
           :disabled="!cell || cell.count === 0"
           :title="cell ? `${cell.date} · ${cell.count} 张图片` : ''"

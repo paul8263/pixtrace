@@ -5370,6 +5370,14 @@ body.diff-resizing {
   background: var(--bg-hover);
 }
 
+.stats-bar-row.active {
+  background: var(--accent-soft);
+}
+
+.stats-bar-row.active .stats-bar-label {
+  color: var(--accent);
+}
+
 .stats-bar-row:disabled {
   opacity: 1;
 }
@@ -5440,6 +5448,14 @@ body.diff-resizing {
 
 .stats-rating-row:hover {
   background: var(--bg-hover);
+}
+
+.stats-rating-row.active {
+  background: var(--accent-soft);
+}
+
+.stats-rating-row.active .stats-rating-label {
+  color: var(--accent);
 }
 
 .stats-rating-label {
@@ -5523,6 +5539,11 @@ button.stats-heatmap-cell:not(:disabled) {
 
 button.stats-heatmap-cell:hover:not(:disabled) {
   outline: 1px solid var(--text-dim);
+}
+
+button.stats-heatmap-cell.active {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .stats-heatmap-cell.pad {
